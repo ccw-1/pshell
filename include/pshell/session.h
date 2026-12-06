@@ -38,6 +38,7 @@ typedef struct {
     pid_t pid;
     time_t created;
     time_t last_activity;
+    int attached;            /* Interactive terminals currently attached */
 } session_info_t;
 
 /**
@@ -358,6 +359,33 @@ bool session_attach_client(session_t *session, int fd);
  * @param fd The fd passed to session_attach_client
  */
 void session_attach_redraw(session_t *session, int fd);
+
+/**
+ * Count the interactive terminals attached to a session.
+ * @param session Session
+ * @return Number of attached terminals
+ */
+int session_attach_count(const session_t *session);
+
+/**
+ * List the ids of the attached terminals, oldest first. Each id is stable
+ * for the life of that attachment and can be passed to
+ * session_attach_detach().
+ * @param session Session
+ * @param ids Buffer for the ids (may be NULL when max is 0)
+ * @param max Capacity of ids
+ * @return Number attached (may be larger than max; ids holds the first max)
+ */
+int session_attach_list(const session_t *session, int *ids, int max);
+
+/**
+ * Detach one terminal, or all of them. The client sees EOF on its socket
+ * and leaves attach mode; the session keeps running.
+ * @param session Session
+ * @param id Attachment id from session_attach_list(), or 0 for all
+ * @return Number of terminals detached
+ */
+int session_attach_detach(session_t *session, int id);
 
 /**
  * Get scrollback buffer size

@@ -154,6 +154,7 @@
 
 - [ ] **`pshellctl attach` limitations**
   - Output is dropped for a terminal that cannot keep up; limit is `[sessions] max_attach` (default 16)
+  - Daemon-side detach exists (`pshellctl detach <id> [--id N]`); a terminal that vanished still holds its slot until the socket write fails or someone detaches it
   - Modes the screen does not track are not replayed (origin mode, keypad mode, character sets, window title); the cursor shape is not restored
 
 ### Medium Priority

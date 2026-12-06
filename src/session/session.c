@@ -28,6 +28,7 @@
 typedef struct {
     struct session *session;
     int fd;
+    int id;            /* Stable id for session_attach_detach(), 0 when unused */
     bool used;
 } session_attach_t;
 
@@ -90,6 +91,7 @@ struct session {
      * the multiplexer holds pointers into it past a deferred removal. */
     session_attach_t *attach;
     int max_attach;
+    int attach_next_id;     /* Source of session_attach_t.id */
 
     /* Expect window: the most recent PTY output, kept while at least one
      * expect operation is attached. expect_base is the stream offset of
@@ -719,6 +721,7 @@ bool session_attach_client(session_t *session, int fd) {
     
     att->session = session;
     att->fd = fd;
+    att->id = ++session->attach_next_id;
     att->used = true;
     if (!io_multiplexer_add(session->mux, fd, IO_EVENT_READ, session_attach_callback, att)) {
         att->used = false;
@@ -728,6 +731,40 @@ bool session_attach_client(session_t *session, int fd) {
     
     log_info("Terminal attached to session %s", session->id);
     return true;
+}
+
+int session_attach_count(const session_t *session) {
+    int n = 0;
+    if (!session || !session->attach) return 0;
+    for (int i = 0; i < session->max_attach; i++) {
+        if (session->attach[i].used) n++;
+    }
+    return n;
+}
+
+int session_attach_list(const session_t *session, int *ids, int max) {
+    int n = 0;
+    if (!session || !session->attach) return 0;
+    for (int i = 0; i < session->max_attach; i++) {
+        if (!session->attach[i].used) continue;
+        if (ids && n < max) ids[n] = session->attach[i].id;
+        n++;
+    }
+    return n;
+}
+
+int session_attach_detach(session_t *session, int id) {
+    int n = 0;
+    if (!session || !session->attach) return 0;
+    for (int i = 0; i < session->max_attach; i++) {
+        session_attach_t *att = &session->attach[i];
+        if (!att->used) continue;
+        if (id != 0 && att->id != id) continue;
+        log_info("Detaching terminal %d from session %s", att->id, session->id);
+        session_attach_close(att);
+        n++;
+    }
+    return n;
 }
 
 void session_attach_redraw(session_t *session, int fd) {
@@ -830,6 +867,8 @@ const char* session_manager_create_session_as_user(session_manager_t *mgr,
         return NULL;
     }
     
+    session->attach_next_id = 0;
+
     /* Attach table: allocated on first use of the slot, then kept */
     if (!session->attach) {
         session->attach = calloc((size_t)mgr->max_attach, sizeof(session_attach_t));
@@ -1191,6 +1230,7 @@ bool session_get_info(const session_t *session, session_info_t *info) {
     info->pid = session->pid;
     info->created = session->created;
     info->last_activity = session->last_activity;
+    info->attached = session_attach_count(session);
     
     return true;
 }

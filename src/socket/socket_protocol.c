@@ -45,6 +45,7 @@ static void handle_get_scrollback(socket_connection_t *conn, json_value_t *param
 
 static void handle_get_lines(socket_connection_t *conn, json_value_t *params, session_manager_t *mgr);
 static void handle_attach_session(socket_connection_t *conn, json_value_t *params, session_manager_t *mgr);
+static void handle_detach_session(socket_connection_t *conn, json_value_t *params, session_manager_t *mgr);
 
 
 static void handle_daemon_status(socket_connection_t *conn, json_value_t *params, session_manager_t *mgr);
@@ -195,6 +196,8 @@ void socket_protocol_handler(socket_connection_t *conn, const char *message, voi
         handle_resize_session(conn, params, mgr);
     } else if (strcmp(method, "attach_session") == 0) {
         handle_attach_session(conn, params, mgr);
+    } else if (strcmp(method, "detach_session") == 0) {
+        handle_detach_session(conn, params, mgr);
     } else if (strcmp(method, "expect_pattern") == 0) {
         handle_expect_pattern(conn, params, mgr);
     } else if (strcmp(method, "expect_pattern_incoming") == 0) {
@@ -354,14 +357,31 @@ static void handle_get_session(socket_connection_t *conn, json_value_t *params, 
     /* Get total lines written */
     session_line_no_t total_lines = session_get_total_lines(session);
     
+    /* Interactive terminals attached right now. The id list is capped so the
+     * answer stays inside the response buffer; `attached` holds the real count. */
+    int attach_ids[32];
+    int attach_cap = (int)(sizeof(attach_ids) / sizeof(attach_ids[0]));
+    int attached = session_attach_list(session, attach_ids, attach_cap);
+    int listed = attached < attach_cap ? attached : attach_cap;
+    char attach_json[32 * 12 + 4];
+    size_t attach_len = 0;
+    attach_json[attach_len++] = '[';
+    for (int i = 0; i < listed; i++) {
+        attach_len += (size_t)snprintf(attach_json + attach_len,
+                                       sizeof(attach_json) - attach_len,
+                                       "%s%d", i ? "," : "", attach_ids[i]);
+    }
+    attach_json[attach_len++] = ']';
+    attach_json[attach_len] = '\0';
+    
     /* Build response */
     char esc_command[SESSION_COMMAND_JSON_MAX];
     str_json_escape(esc_command, sizeof(esc_command), info.command);
-    char result[SESSION_COMMAND_JSON_MAX + 256];
+    char result[SESSION_COMMAND_JSON_MAX + 512];
     snprintf(result, sizeof(result),
-             "{\"id\":\"%s\",\"command\":\"%s\",\"rows\":%d,\"cols\":%d,\"pid\":%d,\"state\":\"%s\",\"total_lines\":%llu}",
+             "{\"id\":\"%s\",\"command\":\"%s\",\"rows\":%d,\"cols\":%d,\"pid\":%d,\"state\":\"%s\",\"total_lines\":%llu,\"attached\":%d,\"attach_ids\":%s}",
              info.id, esc_command, info.rows, info.cols, info.pid, state_to_string(info.state), 
-             (unsigned long long)total_lines);
+             (unsigned long long)total_lines, attached, attach_json);
     
     send_success(conn, result);
 }
@@ -634,6 +654,43 @@ static void handle_attach_session(socket_connection_t *conn, json_value_t *param
     snprintf(result, sizeof(result), "{\"id\":\"%s\",\"attached\":true}", session_id);
     send_success(conn, result);
     session_attach_redraw(session, fd);
+}
+
+/* Daemon-side detach: close the attached terminals of a session. The client
+ * sees EOF on its raw socket stream and leaves attach mode; the session keeps
+ * running. This is the way out when the terminal cannot send Ctrl-] (a nested
+ * front end, a lost tty) or the client is out of reach. */
+static void handle_detach_session(socket_connection_t *conn, json_value_t *params, session_manager_t *mgr) {
+    if (!params) {
+        send_error(conn, "Missing params");
+        return;
+    }
+    
+    const char *session_id = json_object_get_string(params, "id");
+    if (!session_id) {
+        send_error(conn, "Missing session id");
+        return;
+    }
+    
+    session_t *session = session_manager_get(mgr, session_id);
+    if (!session) {
+        send_error(conn, "Session not found");
+        return;
+    }
+    
+    /* attach_id 0 (the default) means every attached terminal */
+    int attach_id = json_object_get_int(params, "attach_id", 0);
+    if (attach_id < 0) attach_id = 0;
+    int n = session_attach_detach(session, attach_id);
+    if (attach_id > 0 && n == 0) {
+        send_error(conn, "No terminal attached with that id");
+        return;
+    }
+    
+    char result[128];
+    snprintf(result, sizeof(result), "{\"detached\":%d,\"attached\":%d}",
+             n, session_attach_count(session));
+    send_success(conn, result);
 }
 
 /* ------------------------------------------------------------------ */

@@ -347,7 +347,7 @@ pshellctl [-s SOCKET] COMMAND [ARGS...]
 |---|---|
 | `create [--command C] [--rows N] [--cols N] [--scrollback N] [--output F] [--rotate N:M]` | Create a session and print its ID. Default command is `bash`, default size 24x80. |
 | `list` | List sessions: ID, command, size, PID, state. |
-| `info ID` | Show one session. |
+| `info ID` | Show one session, including how many terminals are attached. |
 | `send ID TEXT` | Type text (escape sequences allowed, see Chapter 8). |
 | `screen ID` | Print the visible screen and the cursor position. |
 | `output ID` | Print raw new output since the last read. |
@@ -356,7 +356,8 @@ pshellctl [-s SOCKET] COMMAND [ARGS...]
 | `expect ID PATTERN [MS]` | Wait for a pattern in old and new output. |
 | `expect-incoming ID PATTERN MS` | Wait for a pattern in new output only. |
 | `resize ID ROWS COLS` | Resize the terminal. |
-| `attach ID` | Interactive terminal on the session. |
+| `attach ID` | Interactive terminal on the session (`Ctrl-]` leaves). |
+| `detach ID [--id N]` | Disconnect the attached terminal(s) from another shell. |
 | `destroy ID` | Kill the session. |
 | `status` | Daemon state. |
 | `generate-key [--length BYTES]` | Make a random API key (16 to 64 bytes, default 32). |
@@ -590,6 +591,20 @@ the current screen immediately (with colours and attributes) and your
 keystrokes go to the session. Your terminal size is applied to the session.
 
 * Press **`Ctrl-]`** to detach. The session keeps running.
+* If the terminal cannot send `Ctrl-]` (a nested front end, a full-screen
+  program that swallows the key, a terminal that was closed under you), note
+  that `Ctrl-I` is Tab and does nothing here. Detach from another shell
+  instead:
+
+  ```sh
+  pshellctl info $S      # "Attached terminals: 1 (ids 3)"
+  pshellctl detach $S    # all attached terminals
+  pshellctl detach $S --id 3   # just one
+  ```
+
+  The attached terminal sees `[detached by daemon]` and returns to your
+  shell; the session keeps running. `pshellctl detach` with nothing attached
+  prints `No terminal attached`.
 * Up to `max_attach` terminals (default 16) can be attached to one session.
 * Attach uses only the Unix socket, not HTTP.
 * Full-screen programs work, including the alternate screen, mouse and
@@ -891,6 +906,7 @@ pshellctl list | info ID | status | destroy ID | resize ID ROWS COLS
 
 # input
 pshellctl send ID 'text\n'      pshellctl attach ID
+pshellctl detach ID [--id N]
 
 # output
 pshellctl screen ID             pshellctl output ID

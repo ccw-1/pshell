@@ -7,6 +7,7 @@ checks the screen redraw, then exits the shell and expects "session ended".
 """
 import os
 import pty
+import re
 import select
 import signal
 import subprocess
@@ -177,6 +178,50 @@ max_attach = 2
         check("slot reusable after detach", e.read_until("FREED10X"), e.buf.decode(errors="replace"))
         e.send("\x1d")
         e.wait()
+
+        # daemon-side detach: the way out when Ctrl-] cannot reach the terminal
+        rc, out = ctl(sock, "info", sid)
+        check("info reports the attached terminal", "Attached terminals: 1" in out, out)
+        m = re.search(r"\(ids ([0-9, ]+)\)", out)
+        check("info lists the attach id", bool(m), out)
+        rc, out = ctl(sock, "detach", sid, "--id", "9999")
+        check("detach with an unknown id fails", rc != 0, out)
+        rc, out = ctl(sock, "detach", sid)
+        check("detach reports the terminal", rc == 0 and "Detached 1 terminal" in out, out)
+        check("daemon detach reaches the client",
+              b.read_until("[detached by daemon]"), b.buf.decode(errors="replace"))
+        rc = b.wait()
+        check("daemon detach exits 0", rc == 0, str(rc))
+        rc, out = ctl(sock, "list")
+        check("session survives a daemon detach", sid in out, out)
+        rc, out = ctl(sock, "info", sid)
+        check("info shows no attached terminals", "Attached terminals: 0" in out, out)
+        rc, out = ctl(sock, "detach", sid)
+        check("detach with nothing attached says so",
+              rc == 0 and "No terminal attached" in out, out)
+
+        # selective detach: only the named terminal goes
+        b = Attach(sock, sid)
+        time.sleep(0.5)
+        b.send("echo AFTER$((7+7))OK\n")
+        check("terminal usable after a daemon detach",
+              b.read_until("AFTER14OK"), b.buf.decode(errors="replace"))
+        c = Attach(sock, sid)
+        time.sleep(0.5)
+        rc, out = ctl(sock, "info", sid)
+        m = re.search(r"\(ids ([0-9, ]+)\)", out)
+        ids = [int(x) for x in re.split(r",\s*", m.group(1))] if m else []
+        check("two attach ids listed", len(ids) == 2, out)
+        if len(ids) == 2:
+            rc, out = ctl(sock, "detach", sid, "--id", str(ids[1]))
+            check("selective detach of one terminal",
+                  rc == 0 and "Detached 1 terminal" in out, out)
+            check("named terminal detached",
+                  c.read_until("[detached by daemon]"), c.buf.decode(errors="replace"))
+            c.wait()
+            b.send("echo KEPT$((3*3))OK\n")
+            check("other terminal unaffected",
+                  b.read_until("KEPT9OK"), b.buf.decode(errors="replace"))
 
         # the redraw on attach keeps colours and attributes
         # (\\ reaches the shell as a literal backslash: pshellctl send unescapes once)

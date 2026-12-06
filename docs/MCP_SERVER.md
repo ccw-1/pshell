@@ -59,6 +59,7 @@ The daemon survives MCP client restarts; kill it with `pkill -x pshell` (or `psh
 | `pshell_expect` | Wait for an extended regex (`pattern`, `timeout_ms`, `case_sensitive`). Matches scrollback plus new output. |
 | `pshell_expect_incoming` | Same, but only output produced after the call starts. |
 | `pshell_resize` | Resize the terminal (`rows`, `cols`). |
+| `pshell_detach` | Disconnect the terminals attached with `pshellctl attach` (`attach_id` optional). |
 | `pshell_destroy_session` | Kill the session and its process. |
 | `pshell_status` | Daemon status, session count, uptime. |
 
@@ -81,7 +82,7 @@ Other tips:
 - Use `pshell_screen` (not `pshell_read_output`) to see what a TUI shows now; `pshell_read_output` returns the raw redraw stream.
 - The screen buffer is UTF-8 aware: box drawing, accents, CJK and emoji appear in `pshell_screen` and `pshell_scrollback` and cursor movement counts columns, not bytes. Double-width characters (CJK, emoji) take two columns; combining marks (accents written as a separate code point) are dropped; invalid UTF-8 shows as U+FFFD. Cell attributes (colour, bold) are tracked but not returned.
 
-To watch or type into a session yourself from a local terminal (no HTTP), use `pshellctl attach <session-id>` (`Ctrl-]` detaches).
+To watch or type into a session yourself from a local terminal (no HTTP), use `pshellctl attach <session-id>` (`Ctrl-]` detaches). If the front end cannot send `Ctrl-]`, `pshellctl detach <session-id>` disconnects the attached terminal from another shell.
 
 ## Client configuration
 

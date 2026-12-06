@@ -989,6 +989,46 @@ static char *tool_destroy_session(const json_value_t *args, bool *is_error) {
     return out_text;
 }
 
+static char *tool_detach(const json_value_t *args, bool *is_error) {
+    const char *session_id = NULL;
+    char *err = NULL;
+    if (!arg_required_string(args, "session_id", &session_id, &err)) {
+        *is_error = true;
+        return err;
+    }
+    long long attach_id = (long long)arg_number(args, "attach_id", 0);
+
+    strbuf_t req;
+    sb_init(&req);
+    sb_puts(&req, "{\"method\":\"detach_session\",\"params\":{\"id\":");
+    sb_put_json_string(&req, session_id);
+    sb_printf(&req, ",\"attach_id\":%lld}}", attach_id);
+
+    json_value_t *root = daemon_rpc(req.buf, &err);
+    sb_free(&req);
+    if (!root) {
+        *is_error = true;
+        return err ? err : str_dup("Failed to detach terminals");
+    }
+
+    json_value_t *result = json_object_get(root, "result");
+    int detached = result ? json_object_get_int(result, "detached", 0) : 0;
+    int attached = result ? json_object_get_int(result, "attached", 0) : 0;
+
+    strbuf_t out;
+    sb_init(&out);
+    if (detached == 0) {
+        sb_printf(&out, "No terminal attached to session %s", session_id);
+    } else {
+        sb_printf(&out, "Detached %d terminal%s from session %s (%d still attached)",
+                  detached, detached == 1 ? "" : "s", session_id, attached);
+    }
+    char *out_text = sb_dup(&out);
+    sb_free(&out);
+    json_free(root);
+    return out_text;
+}
+
 static char *tool_status(const json_value_t *args, bool *is_error) {
     (void)args;
     (void)is_error;
@@ -1039,6 +1079,7 @@ static const tool_entry_t TOOL_TABLE[] = {
     {"pshell_expect",           tool_expect},
     {"pshell_expect_incoming",  tool_expect_incoming},
     {"pshell_resize",           tool_resize},
+    {"pshell_detach",           tool_detach},
     {"pshell_destroy_session",  tool_destroy_session},
     {"pshell_status",           tool_status},
 };
@@ -1055,6 +1096,7 @@ static const char *TOOLS_LIST_JSON =
 "{\"name\":\"pshell_expect\",\"description\":\"Wait for a POSIX extended regex pattern in session output (matches scrollback content plus new output). Returns the matched text.\",\"inputSchema\":{\"type\":\"object\",\"properties\":{\"session_id\":{\"type\":\"string\",\"description\":\"Session ID.\"},\"pattern\":{\"type\":\"string\",\"description\":\"Extended regular expression to wait for.\"},\"timeout_ms\":{\"type\":\"integer\",\"description\":\"Timeout in milliseconds. Default: 5000.\"},\"case_sensitive\":{\"type\":\"boolean\",\"description\":\"Case sensitive matching. Default: true.\"}},\"required\":[\"session_id\",\"pattern\"]}},"
 "{\"name\":\"pshell_expect_incoming\",\"description\":\"Wait for a POSIX extended regex pattern in NEW output only, ignoring historical data.\",\"inputSchema\":{\"type\":\"object\",\"properties\":{\"session_id\":{\"type\":\"string\",\"description\":\"Session ID.\"},\"pattern\":{\"type\":\"string\",\"description\":\"Extended regular expression to wait for.\"},\"timeout_ms\":{\"type\":\"integer\",\"description\":\"Timeout in milliseconds. Default: 5000.\"},\"case_sensitive\":{\"type\":\"boolean\",\"description\":\"Case sensitive matching. Default: true.\"}},\"required\":[\"session_id\",\"pattern\"]}},"
 "{\"name\":\"pshell_resize\",\"description\":\"Resize a session terminal.\",\"inputSchema\":{\"type\":\"object\",\"properties\":{\"session_id\":{\"type\":\"string\",\"description\":\"Session ID.\"},\"rows\":{\"type\":\"integer\",\"description\":\"New height in rows.\"},\"cols\":{\"type\":\"integer\",\"description\":\"New width in columns.\"}},\"required\":[\"session_id\",\"rows\",\"cols\"]}},"
+"{\"name\":\"pshell_detach\",\"description\":\"Disconnect the interactive terminals attached to a session (the counterpart of pshellctl attach and its Ctrl-] detach key). The session keeps running.\",\"inputSchema\":{\"type\":\"object\",\"properties\":{\"session_id\":{\"type\":\"string\",\"description\":\"Session ID.\"},\"attach_id\":{\"type\":\"integer\",\"description\":\"Optional: detach only this attachment id. Default: all.\"}},\"required\":[\"session_id\"]}},"
 "{\"name\":\"pshell_destroy_session\",\"description\":\"Destroy a session and terminate its process.\",\"inputSchema\":{\"type\":\"object\",\"properties\":{\"session_id\":{\"type\":\"string\",\"description\":\"Session ID.\"}},\"required\":[\"session_id\"]}},"
 "{\"name\":\"pshell_status\",\"description\":\"Get pshell daemon status: running state, session count, uptime.\",\"inputSchema\":{\"type\":\"object\",\"properties\":{},\"required\":[]}}"
 "]}";

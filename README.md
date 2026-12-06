@@ -124,6 +124,9 @@ pshellctl expect <session-id> "password:" 5000
 # Open an interactive terminal on the session (Unix socket, no HTTP).
 # Ctrl-] detaches; the session keeps running. Up to `[sessions] max_attach` (default 16) terminals per session.
 pshellctl attach <session-id>
+# If Ctrl-] cannot reach the terminal, detach it from another shell (or run
+# `pshellctl info` first to see the attach ids).
+pshellctl detach <session-id> [--id <n>]
 
 # View the current screen (non-interactive snapshot)
 pshellctl screen <session-id>
@@ -193,7 +196,7 @@ MCP client configuration (opencode example):
 {"mcp": {"pshell": {"type": "local", "command": ["/usr/local/bin/pshell-mcp"], "enabled": true}}}
 ```
 
-Exposed tools: `pshell_create_session`, `pshell_list_sessions`, `pshell_send`, `pshell_read_output`, `pshell_screen`, `pshell_scrollback`, `pshell_read_lines`, `pshell_expect`, `pshell_expect_incoming`, `pshell_resize`, `pshell_destroy_session`, `pshell_status`.
+Exposed tools: `pshell_create_session`, `pshell_list_sessions`, `pshell_send`, `pshell_read_output`, `pshell_screen`, `pshell_scrollback`, `pshell_read_lines`, `pshell_expect`, `pshell_expect_incoming`, `pshell_resize`, `pshell_detach`, `pshell_destroy_session`, `pshell_status`.
 
 Full documentation: **[docs/MCP_SERVER.md](docs/MCP_SERVER.md)**. Test it with `python3 tests/integration/test_mcp_server.py`.
 
@@ -415,6 +418,8 @@ pshellctl list
 pshellctl send <id> "echo hello\n"
 pshellctl screen <id>  # View current screen (snapshot)
 pshellctl attach <id>  # Interactive terminal, Ctrl-] to detach
+pshellctl detach <id>  # Disconnect its attached terminals from outside
+pshellctl info <id>    # Also reports how many terminals are attached
 ```
 
 **Advantages**:

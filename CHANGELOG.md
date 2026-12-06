@@ -9,6 +9,10 @@ The current version is defined in [VERSION](VERSION), the single source of truth
 
 ## [Unreleased]
 
+### Added
+
+- `pshellctl detach <session-id> [--id <n>]` (socket method `detach_session`) disconnects the terminals attached to a session from outside: the client sees EOF, prints `[detached by daemon]` and leaves attach mode, and the session keeps running. `Ctrl-]` remains the in-terminal way out, but a nested front end, a full-screen program that eats the key, or a terminal that is gone leaves no way to send it. `--id` detaches one terminal. The attach ids and the current count come from `pshellctl info` (and `get_session`, which now reports `attached` and `attach_ids`). The attach client now tells a daemon-side detach from the session ending by asking for the session state on a fresh connection after EOF. New MCP tool `pshell_detach` (`session_id`, optional `attach_id`). Test: `tests/integration/test_attach.py`, `tests/integration/test_mcp_server.py`.
+
 ## [1.3.0] - 2026-11-17
 
 ### Added

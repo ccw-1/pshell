@@ -67,6 +67,7 @@ static int cmd_output(socket_client_t *client, int argc, char **argv);
 static int cmd_screen(socket_client_t *client, int argc, char **argv);
 static int cmd_resize(socket_client_t *client, int argc, char **argv);
 static int cmd_attach(socket_client_t *client, int argc, char **argv);
+static int cmd_detach(socket_client_t *client, int argc, char **argv);
 static int cmd_expect(socket_client_t *client, int argc, char **argv);
 static int cmd_expect_incoming(socket_client_t *client, int argc, char **argv);
 static int cmd_scrollback(socket_client_t *client, int argc, char **argv);
@@ -141,6 +142,11 @@ static void print_usage(const char *prog) {
     printf("  attach <session-id>\n");
     printf("      Open an interactive terminal on the session (like tmux attach).\n");
     printf("      The session is resized to your terminal; press Ctrl-] to detach.\n");
+    printf("\n");
+    printf("  detach <session-id> [--id <n>]\n");
+    printf("      Disconnect the terminal(s) attached to the session.\n");
+    printf("      --id: Detach only that one (ids are shown by 'info')\n");
+    printf("      Use this when Ctrl-] cannot reach the attached terminal.\n");
     printf("\n");
     printf("  expect <session-id> <pattern> [timeout_ms]\n");
     printf("      Wait for pattern match\n");
@@ -394,6 +400,20 @@ static int cmd_info(socket_client_t *client, int argc, char **argv) {
             printf("  Size: %dx%d\n", rows, cols);
             printf("  PID: %d\n", pid);
             printf("  State: %s\n", state ? state : "unknown");
+            int attached = json_object_get_int(result, "attached", 0);
+            printf("  Attached terminals: %d", attached);
+            json_value_t *ids = json_object_get(result, "attach_ids");
+            if (attached > 0 && ids && json_get_type(ids) == JSON_ARRAY) {
+                printf(" (ids");
+                for (size_t i = 0; i < json_array_size(ids); i++) {
+                    double id = 0;
+                    if (json_get_number(json_array_get(ids, i), &id)) {
+                        printf("%s%d", i ? ", " : " ", (int)id);
+                    }
+                }
+                printf("%s)", json_array_size(ids) < (size_t)attached ? ", ..." : "");
+            }
+            printf("\n");
         }
     } else {
         fprintf(stderr, "Session not found\n");
@@ -755,6 +775,32 @@ static void attach_modes_restore(const attach_modes_t *m) {
     write_all(STDOUT_FILENO, out, n);
 }
 
+/* The daemon closes an attached stream both when the session ends and when
+ * another client asked for a detach. Ask for the session state on a fresh
+ * connection to tell the two apart. */
+static bool attach_session_alive(const char *socket_path, const char *session_id) {
+    socket_client_t probe;
+    if (socket_client_connect(&probe, socket_path) < 0) return false;
+    char request[512];
+    snprintf(request, sizeof(request),
+             "{\"method\":\"get_session\",\"params\":{\"id\":\"%s\"}}", session_id);
+    char response[1024];
+    bool alive = false;
+    if (socket_client_send_request(&probe, request, response, sizeof(response)) >= 0) {
+        json_value_t *root = json_parse(response);
+        if (root) {
+            const char *status_str = json_object_get_string(root, "status");
+            json_value_t *result = json_object_get(root, "result");
+            const char *state = result ? json_object_get_string(result, "state") : NULL;
+            alive = status_str && strcmp(status_str, "success") == 0 &&
+                    state && strcmp(state, "dead") != 0;
+            json_free(root);
+        }
+    }
+    socket_client_disconnect(&probe);
+    return alive;
+}
+
 static int cmd_attach(socket_client_t *client, int argc, char **argv) {
     if (argc < 1) {
         fprintf(stderr, "Usage: attach <session-id>\n");
@@ -849,7 +895,11 @@ static int cmd_attach(socket_client_t *client, int argc, char **argv) {
                 attach_modes_feed(&modes, buf, (size_t)n);
                 if (write_all(STDOUT_FILENO, buf, (size_t)n) < 0) break;
             } else if (n == 0 || (errno != EINTR && errno != EAGAIN)) {
-                break;  /* session ended or daemon went away */
+                /* EOF: session over, or a detach from the daemon side */
+                if (attach_session_alive(client->socket_path, session_id)) {
+                    why = "detached by daemon";
+                }
+                break;
             }
         }
         
@@ -887,6 +937,64 @@ static int cmd_attach(socket_client_t *client, int argc, char **argv) {
     attach_modes_restore(&modes);
     tcsetattr(STDIN_FILENO, TCSANOW, &orig);
     printf("\r\n[%s]\r\n", g_attach_quit ? "terminated" : why);
+    return 0;
+}
+
+static int cmd_detach(socket_client_t *client, int argc, char **argv) {
+    if (argc < 1) {
+        fprintf(stderr, "Usage: detach <session-id> [--id <n>]\n");
+        return 1;
+    }
+    
+    const char *session_id = argv[0];
+    int attach_id = 0;
+    for (int i = 1; i < argc; i++) {
+        if (strcmp(argv[i], "--id") == 0 && i + 1 < argc) {
+            if (!safe_atoi(argv[++i], &attach_id) || attach_id <= 0) {
+                fprintf(stderr, "Invalid --id value\n");
+                return 1;
+            }
+        } else {
+            fprintf(stderr, "Usage: detach <session-id> [--id <n>]\n");
+            return 1;
+        }
+    }
+    
+    char request[512];
+    snprintf(request, sizeof(request),
+             "{\"method\":\"detach_session\",\"params\":{\"id\":\"%s\",\"attach_id\":%d}}",
+             session_id, attach_id);
+    
+    char response[1024];
+    if (socket_client_send_request(client, request, response, sizeof(response)) < 0) {
+        fprintf(stderr, "Failed to send request\n");
+        return 1;
+    }
+    
+    json_value_t *root = json_parse(response);
+    if (!root) {
+        fprintf(stderr, "Failed to parse response\n");
+        return 1;
+    }
+    
+    const char *status_str = json_object_get_string(root, "status");
+    if (!status_str || strcmp(status_str, "success") != 0) {
+        const char *msg = json_object_get_string(root, "error");
+        fprintf(stderr, "%s\n", msg ? msg : "Failed to detach");
+        json_free(root);
+        return 1;
+    }
+    
+    json_value_t *result = json_object_get(root, "result");
+    int detached = result ? json_object_get_int(result, "detached", 0) : 0;
+    int attached = result ? json_object_get_int(result, "attached", 0) : 0;
+    if (detached == 0) {
+        printf("No terminal attached to %s\n", session_id);
+    } else {
+        printf("Detached %d terminal%s (%d still attached)\n",
+               detached, detached == 1 ? "" : "s", attached);
+    }
+    json_free(root);
     return 0;
 }
 
@@ -1533,6 +1641,8 @@ int main(int argc, char **argv) {
         result = cmd_resize(&client, cmd_argc, cmd_argv);
     } else if (strcmp(command, "attach") == 0) {
         result = cmd_attach(&client, cmd_argc, cmd_argv);
+    } else if (strcmp(command, "detach") == 0) {
+        result = cmd_detach(&client, cmd_argc, cmd_argv);
     } else if (strcmp(command, "expect") == 0) {
         result = cmd_expect(&client, cmd_argc, cmd_argv);
     } else if (strcmp(command, "expect-incoming") == 0) {

@@ -78,8 +78,9 @@ names = [t["name"] for t in tools]
 expected = ["pshell_create_session", "pshell_list_sessions", "pshell_send",
             "pshell_read_output", "pshell_screen", "pshell_scrollback",
             "pshell_read_lines", "pshell_expect", "pshell_expect_incoming",
-            "pshell_resize", "pshell_destroy_session", "pshell_status"]
-check("tools/list has 12 tools", len(tools) == 12, str(names))
+            "pshell_resize", "pshell_detach", "pshell_destroy_session",
+            "pshell_status"]
+check("tools/list has 13 tools", len(tools) == 13, str(names))
 check("tools/list names match", names == expected, str(names))
 check("every tool has inputSchema", all("inputSchema" in t for t in tools))
 check("every tool has description", all(t.get("description") for t in tools))
@@ -147,6 +148,12 @@ m.tool("pshell_destroy_session", {"session_id": sid2})
 # --- resize ---
 _, rz = m.tool("pshell_resize", {"session_id": sid, "rows": 30, "cols": 120})
 check("resize ok", "Resized" in rz and "30x120" in rz, rz)
+
+# --- detach: nothing is attached to an MCP session ---
+_, dt = m.tool("pshell_detach", {"session_id": sid})
+check("detach reports no attached terminal", "No terminal attached" in dt, dt)
+_, dt = m.tool("pshell_detach", {"session_id": "no-such-session"})
+check("detach of unknown session fails", "not found" in dt.lower(), dt)
 
 # --- list ---
 _, list_text = m.tool("pshell_list_sessions", {})
