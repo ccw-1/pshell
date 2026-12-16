@@ -241,39 +241,83 @@ static const char *find_daemon_binary(void) {
 }
 
 static bool write_spawn_config(void) {
-    snprintf(g_spawn_config_path, sizeof(g_spawn_config_path),
-             "/tmp/pshell-mcp-%ld.conf", (long)getpid());
-
-    FILE *out = fopen(g_spawn_config_path, "w");
-    if (!out) {
+    /* mkstemp() creates the file with mode 0600 and avoids symlink races. */
+    char tmpl[] = "/tmp/pshell-mcp-XXXXXX";
+    int fd = mkstemp(tmpl);
+    if (fd < 0) {
         g_spawn_config_path[0] = '\0';
         return false;
     }
 
-    /* Override daemon pid_file and log_file to writable /tmp paths,
-     * and ensure socket path matches what the MCP server uses.
-     * These MUST come first because config_get_string returns the FIRST match. */
-    fprintf(out, "# MCP auto-start overrides\n");
-    fprintf(out, "[daemon]\n");
-    fprintf(out, "pid_file = /tmp/pshell-mcp.pid\n");
-    fprintf(out, "log_file = /tmp/pshell-mcp.log\n");
-    fprintf(out, "[socket]\n");
-    fprintf(out, "socket_path = %s\n", g_socket_path);
+    FILE *out = fdopen(fd, "w");
+    if (!out) {
+        close(fd);
+        unlink(tmpl);
+        g_spawn_config_path[0] = '\0';
+        return false;
+    }
+    snprintf(g_spawn_config_path, sizeof(g_spawn_config_path), "%s", tmpl);
+
+    /* Keep the daemon's runtime files beside the private config instead of
+     * using shared, predictable /tmp paths. */
+    char pid_path[4096];
+    char log_path[4096];
+    snprintf(pid_path, sizeof(pid_path), "%s.pid", tmpl);
+    snprintf(log_path, sizeof(log_path), "%s.log", tmpl);
+    int pid_fd = open(pid_path, O_WRONLY | O_CREAT | O_EXCL, 0600);
+    int log_fd = open(log_path, O_WRONLY | O_CREAT | O_EXCL, 0600);
+    if (pid_fd < 0 || log_fd < 0) {
+        if (pid_fd >= 0) close(pid_fd);
+        if (log_fd >= 0) close(log_fd);
+        fclose(out);
+        unlink(tmpl);
+        unlink(pid_path);
+        unlink(log_path);
+        g_spawn_config_path[0] = '\0';
+        return false;
+    }
+    close(pid_fd);
+    close(log_fd);
+
+    bool ok = true;
+    /* These keys MUST come first because config_get_string returns the
+     * FIRST match. Force the socket on: MCP cannot work without it. */
+    if (fprintf(out, "# MCP auto-start overrides\n") < 0 ||
+        fprintf(out, "[daemon]\n") < 0 ||
+        fprintf(out, "pid_file = %s\n", pid_path) < 0 ||
+        fprintf(out, "log_file = %s\n", log_path) < 0 ||
+        fprintf(out, "[socket]\n") < 0 ||
+        fprintf(out, "enabled = true\n") < 0 ||
+        fprintf(out, "socket_path = %s\n", g_socket_path) < 0) {
+        ok = false;
+    }
 
     /* Append user's config - these come second so they don't override
      * our required settings, but can provide additional config. */
-    if (g_config_path) {
+    if (ok && g_config_path) {
         FILE *in = fopen(g_config_path, "r");
         if (in) {
             char line[1024];
             while (fgets(line, sizeof(line), in)) {
-                fputs(line, out);
+                if (fputs(line, out) == EOF) {
+                    ok = false;
+                    break;
+                }
             }
             fclose(in);
         }
     }
 
-    fclose(out);
+    if (fclose(out) != 0) {
+        ok = false;
+    }
+    if (!ok) {
+        unlink(tmpl);
+        unlink(pid_path);
+        unlink(log_path);
+        g_spawn_config_path[0] = '\0';
+        return false;
+    }
     return true;
 }
 

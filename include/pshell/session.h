@@ -282,6 +282,15 @@ size_t session_peek_raw_output(const session_t *session, char *buffer, size_t si
 #define SESSION_EXPECT_WINDOW (256 * 1024)
 #define SESSION_MAX_EXPECTS 16
 
+/* Maximum rotated output files retained per session */
+#define SESSION_MAX_ROTATE_FILES 32
+
+/**
+ * Validate output-log rotation parameters. Both values must be zero, or
+ * rotate_count must be 1..SESSION_MAX_ROTATE_FILES and rotate_lines >= 1.
+ */
+bool session_rotation_valid(int rotate_count, int rotate_lines);
+
 /**
  * Attach an expect operation to the session: the expect window is allocated
  * on first use. Several expects can be attached at once.
@@ -393,8 +402,6 @@ int session_attach_detach(session_t *session, int id);
  * @return Number of scrollback lines configured
  */
 int session_get_scrollback_size(const session_t *session);
-
-/**
 
 /**
  * Read a range of lines from session output log

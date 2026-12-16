@@ -12,6 +12,8 @@
 #include <fcntl.h>
 #include <errno.h>
 #include <limits.h>
+#include <stdint.h>
+#include <ctype.h>
 #include <sys/time.h>
 #include <sys/stat.h>
 
@@ -406,6 +408,20 @@ int http_server_get_fd(const http_server_t *server) {
     return server ? server->listen_fd : -1;
 }
 
+static bool parse_content_length_value(const char *value, size_t *out) {
+    if (!value || !*value) return false;
+
+    size_t n = 0;
+    for (const unsigned char *p = (const unsigned char *)value; *p; p++) {
+        if (!isdigit(*p)) return false;
+        unsigned int digit = (unsigned int)(*p - '0');
+        if (n > (SIZE_MAX - digit) / 10) return false;
+        n = n * 10 + digit;
+    }
+    *out = n;
+    return true;
+}
+
 bool http_server_handle_connection(http_server_t *server) {
     if (!server || server->listen_fd < 0) return false;
     
@@ -437,10 +453,12 @@ bool http_server_handle_connection(http_server_t *server) {
     char buffer[BUFFER_SIZE];
     size_t total_read = 0;
     bool headers_complete = false;
+    size_t header_len = 0;
 
     while (total_read < sizeof(buffer) - 1 && !headers_complete) {
         ssize_t n = read(client_fd, buffer + total_read,
                           sizeof(buffer) - 1 - total_read);
+        if (n < 0 && errno == EINTR) continue;
         if (n <= 0) {
             close(client_fd);
             return false;
@@ -448,9 +466,10 @@ bool http_server_handle_connection(http_server_t *server) {
         total_read += (size_t)n;
         buffer[total_read] = '\0';
 
-        /* Check for end of headers */
-        if (strstr(buffer, "\r\n\r\n") != NULL) {
+        char *header_end = strstr(buffer, "\r\n\r\n");
+        if (header_end) {
             headers_complete = true;
+            header_len = (size_t)(header_end - buffer) + 4;
         }
     }
 
@@ -459,14 +478,58 @@ bool http_server_handle_connection(http_server_t *server) {
         close(client_fd);
         return false;
     }
-    
-    /* Parse request */
+
+    /* The header block can arrive before the body. Parse Content-Length
+     * now, then keep reading until the complete body is in buffer. */
+    size_t content_length = 0;
+    bool request_error = false;
+    const char *error_message = NULL;
+    http_request_t *header_req = parse_request(buffer, total_read);
+    if (!header_req) {
+        close(client_fd);
+        return false;
+    }
+    const char *te = http_request_get_header(header_req, "Transfer-Encoding");
+    const char *cl = http_request_get_header(header_req, "Content-Length");
+    if (te) {
+        request_error = true;
+        error_message = "Transfer-Encoding is not supported";
+    } else if (cl && !parse_content_length_value(cl, &content_length)) {
+        request_error = true;
+        error_message = "Invalid Content-Length";
+    }
+    free_request(header_req);
+
+    if (!request_error &&
+        content_length > sizeof(buffer) - 1 - header_len) {
+        request_error = true;
+        error_message = "Request body too large";
+    }
+
+    size_t request_len = header_len + content_length;
+    while (!request_error && total_read < request_len) {
+        ssize_t n = read(client_fd, buffer + total_read, request_len - total_read);
+        if (n < 0 && errno == EINTR) continue;
+        if (n <= 0) {
+            close(client_fd);
+            return false;
+        }
+        total_read += (size_t)n;
+    }
+    if (!request_error) {
+        /* Ignore bytes beyond Content-Length (for example a pipelined
+         * request); this server closes after one response. */
+        total_read = request_len;
+    }
+    buffer[total_read] = '\0';
+
+    /* Parse the complete request. */
     http_request_t *req = parse_request(buffer, total_read);
     if (!req) {
         close(client_fd);
         return false;
     }
-    
+
     /* Create response */
     http_response_t *resp = calloc(1, sizeof(http_response_t));
     if (!resp) {
@@ -474,13 +537,18 @@ bool http_server_handle_connection(http_server_t *server) {
         close(client_fd);
         return false;
     }
-    
+
     resp->client_fd = client_fd;
     resp->status = HTTP_STATUS_NOT_FOUND;
-    
+
+    if (request_error) {
+        http_response_send_error(resp, HTTP_STATUS_BAD_REQUEST,
+                                 error_message ? error_message : "Bad Request");
+    }
+
     /* Find matching route */
     bool handled = false;
-    for (int i = 0; i < server->route_count; i++) {
+    for (int i = 0; !request_error && i < server->route_count; i++) {
         if (!server->routes[i].active) continue;
         
         if (server->routes[i].method != req->method) continue;
@@ -521,7 +589,7 @@ bool http_server_handle_connection(http_server_t *server) {
     }
     
     /* Try static file serving if no route matched */
-    if (!handled && server->static_dir && req->method == HTTP_METHOD_GET) {
+    if (!request_error && !handled && server->static_dir && req->method == HTTP_METHOD_GET) {
         char file_path[PATH_MAX];
         char resolved_dir[PATH_MAX];
         char resolved_file[PATH_MAX];
@@ -577,10 +645,10 @@ bool http_server_handle_connection(http_server_t *server) {
         }
     }
     
-    if (!handled) {
+    if (!request_error && !handled) {
         http_response_send_error(resp, HTTP_STATUS_NOT_FOUND, "Not Found");
     }
-    
+
     /* Send response */
     send_response(resp);
     

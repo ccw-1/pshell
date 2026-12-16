@@ -39,11 +39,11 @@ printf '%s\n' \
 On the first tool call, if the socket does not accept a connection the server:
 
 1. Resolves the daemon binary (see above) and a config file.
-2. Writes `/tmp/pshell-mcp-<pid>.conf` which pins `pid_file`, `log_file` and `socket_path` to writable `/tmp` paths (the daemon **exits** if it cannot write its PID file, and its built-in defaults point at `/var/run` and `/var/log`) and then appends the real config, so all other settings are preserved.
+2. Creates a private `0600` temporary config with `mkstemp()`. The config pins `pid_file`, `log_file`, `enabled = true` and `socket_path` to writable `/tmp` paths. The daemon **exits** if it cannot write its PID file, and its built-in defaults point at `/var/run` and `/var/log`. The server appends the real config, so all other settings are preserved. Forcing `enabled = true` keeps MCP working when the user config disables the socket.
 3. Execs the daemon, which daemonizes itself and keeps running after the MCP server exits.
 4. Waits up to 5 s for the socket to accept connections, then proceeds.
 
-The daemon survives MCP client restarts; kill it with `pkill -x pshell` (or `pshellctl`/systemd) to start over.
+The daemon survives MCP client restarts. To start over, stop only the daemon you started by using its private PID file. Do not use `pkill -x pshell`, which can terminate unrelated sessions.
 
 ## Tools
 

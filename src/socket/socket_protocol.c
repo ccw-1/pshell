@@ -233,7 +233,11 @@ static void handle_create_session(socket_connection_t *conn, json_value_t *param
         send_error(conn, "Invalid rows (1-512), cols (1-1024), or scrollback_lines (0-100000)");
         return;
     }
-    
+    if (!session_rotation_valid(rotate_count, rotate_lines)) {
+        send_error(conn, "Invalid rotation (count 1-32 and lines >= 1, or both 0)");
+        return;
+    }
+
     /* Use default shell if command not specified */
     if (!command) {
         command = get_default_shell();

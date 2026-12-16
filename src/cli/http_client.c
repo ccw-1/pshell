@@ -13,11 +13,6 @@
 #define BUFFER_SIZE 65536
 
 static int connect_to_server(const char *host, int port) {
-    int sock_fd = socket(AF_INET, SOCK_STREAM, 0);
-    if (sock_fd < 0) {
-        return -1;
-    }
-
     struct addrinfo hints, *res, *rp;
     char port_str[16];
     snprintf(port_str, sizeof(port_str), "%d", port);
@@ -28,10 +23,10 @@ static int connect_to_server(const char *host, int port) {
 
     int err = getaddrinfo(host, port_str, &hints, &res);
     if (err != 0) {
-        close(sock_fd);
         return -1;
     }
 
+    int sock_fd = -1;
     int connected = 0;
     for (rp = res; rp != NULL; rp = rp->ai_next) {
         sock_fd = socket(rp->ai_family, rp->ai_socktype, rp->ai_protocol);
@@ -136,7 +131,14 @@ static http_response_t *make_request(const char *host, int port, const char *met
     }
 
     /* Send request */
-    if (write(sock_fd, request, len) < 0) {
+    size_t sent = 0;
+    while (sent < (size_t)len) {
+        ssize_t n = write(sock_fd, request + sent, (size_t)len - sent);
+        if (n > 0) {
+            sent += (size_t)n;
+            continue;
+        }
+        if (n < 0 && errno == EINTR) continue;
         response->error = strdup("Failed to send request");
         close(sock_fd);
         return response;

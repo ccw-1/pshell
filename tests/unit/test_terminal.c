@@ -95,6 +95,51 @@ void test_vt100_parse_cursor_up(void) {
     PASS();
 }
 
+static bool parse_one_sequence(const char *input, vt100_sequence_t *seq) {
+    vt100_parser_t parser;
+    vt100_parser_init(&parser);
+    for (int i = 0; input[i]; i++) {
+        if (vt100_parser_feed(&parser, input[i], seq)) {
+            return true;
+        }
+    }
+    return false;
+}
+
+void test_vt100_default_parameters(void) {
+    TEST("vt100_default_parameters");
+
+    vt100_sequence_t seq;
+
+    if (!parse_one_sequence("\x1b[A", &seq) ||
+        seq.type != VT100_SEQ_CURSOR_UP ||
+        seq.param_count != 1 || seq.params[0] != 1) {
+        FAIL("CSI A must default to one row");
+        return;
+    }
+
+    if (!parse_one_sequence("\x1b[H", &seq) ||
+        seq.type != VT100_SEQ_CURSOR_POS ||
+        seq.param_count != 2 || seq.params[0] != 1 || seq.params[1] != 1) {
+        FAIL("CSI H must default to 1;1");
+        return;
+    }
+
+    if (!parse_one_sequence("\x1b[m", &seq) ||
+        seq.type != VT100_SEQ_SGR || seq.param_count != 0) {
+        FAIL("CSI m must keep an empty parameter list (SGR reset)");
+        return;
+    }
+
+    if (!parse_one_sequence("\x1b[5A", &seq) ||
+        seq.param_count != 1 || seq.params[0] != 5) {
+        FAIL("CSI 5A must keep its explicit count");
+        return;
+    }
+
+    PASS();
+}
+
 void test_vt100_parse_sgr(void) {
     TEST("vt100_parse_sgr");
     
@@ -1007,6 +1052,7 @@ int main(void) {
     test_vt100_parser_init();
     test_vt100_parse_printable();
     test_vt100_parse_cursor_up();
+    test_vt100_default_parameters();
     test_vt100_parse_sgr();
     
     /* Screen Buffer Tests */

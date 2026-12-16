@@ -13,6 +13,17 @@ The current version is defined in [VERSION](VERSION), the single source of truth
 
 - `pshellctl detach <session-id> [--id <n>]` (socket method `detach_session`) disconnects the terminals attached to a session from outside: the client sees EOF, prints `[detached by daemon]` and leaves attach mode, and the session keeps running. `Ctrl-]` remains the in-terminal way out, but a nested front end, a full-screen program that eats the key, or a terminal that is gone leaves no way to send it. `--id` detaches one terminal. The attach ids and the current count come from `pshellctl info` (and `get_session`, which now reports `attached` and `attach_ids`). The attach client now tells a daemon-side detach from the session ending by asking for the session state on a fresh connection after EOF. New MCP tool `pshell_detach` (`session_id`, optional `attach_id`). Test: `tests/integration/test_attach.py`, `tests/integration/test_mcp_server.py`.
 
+### Fixed
+
+- Session output logging no longer writes past its 8 KB buffer when a log write fails. The flush path drops buffered bytes on an unrecoverable error and retries `EINTR`, so a full or failing output device cannot corrupt the daemon heap. Test: `tests/integration/test_output_log.py` with `/dev/full`, under ASan/UBSan.
+- Rotated output logs keep a correct line-to-file map. Rotation ages existing entries along with their files, tracks each suffix explicitly, and increments the map count once. `read_lines_from_file()` uses `getline()`, so lines longer than 4096 bytes count as one line. Rotation parameters are validated (`1..32` files, positive line count). Test: `tests/integration/test_output_log.py`.
+- The HTTP server reads the complete request body declared by `Content-Length`, even when headers and body arrive in separate TCP reads. It rejects malformed lengths and unsupported transfer encodings before dispatch. Test: `tests/integration/test_http_regressions.py`.
+- REST expect responses use `str_json_escape()` for matched text, so newlines, control bytes, quotes and truncation boundaries produce valid JSON. Test: `tests/integration/test_http_regressions.py`.
+- VT100 CSI sequences with omitted parameters now apply their standard defaults: `CSI A/B/C/D/S/T` means one row or line and `CSI H` means `1;1`. Explicit parameters, including zero, keep their meaning. Test: `tests/unit/test_terminal.c`.
+- MCP auto-start creates its config with `mkstemp()` (mode `0600`) and gives the daemon private PID/log paths. It forces `[socket] enabled = true` so an HTTP-only user config cannot prevent MCP from connecting. Test: `tests/integration/test_mcp_config.py`.
+- `pshell-client` no longer leaks the temporary socket created before `getaddrinfo()`, and its request write loop handles partial writes and `EINTR`.
+- The Makefile now emits and includes header dependency files, so header changes rebuild all affected objects.
+
 ## [1.3.0] - 2026-11-17
 
 ### Added

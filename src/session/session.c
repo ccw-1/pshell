@@ -19,7 +19,6 @@
 
 #define MAX_SESSIONS 100
 #define RAW_BUFFER_SIZE (64 * 1024)  /* 64KB circular buffer for raw PTY output */
-#define MAX_ROTATE_FILES 32  /* Maximum number of rotation files to track */
 
 /* An interactive client attached to a session over the Unix socket. The
  * connection fd becomes a raw byte stream: bytes read from it go to the PTY,
@@ -129,9 +128,10 @@ struct session {
     struct {
         session_line_no_t start_line;  /* First line number in this file */
         session_line_no_t end_line;    /* Last line number in this file */
-        char filename[512];             /* File path (e.g., session.log.0) */
-    } file_map[MAX_ROTATE_FILES];
-    int file_map_count;      /* Number of entries in file_map */
+        char filename[600];             /* output_file plus its rotation suffix */
+        int suffix;                /* Rotation suffix: .0, .1, ... */
+    } file_map[SESSION_MAX_ROTATE_FILES];
+    int file_map_count;      /* Number of valid entries, oldest first */
 };
 
 /* Session manager structure */
@@ -143,6 +143,14 @@ struct session_manager {
     io_multiplexer_t *mux;  /* I/O multiplexer for monitoring PTY FDs */
     pthread_mutex_t lock;   /* Protects session list mutations and lookups */
 };
+
+bool session_rotation_valid(int rotate_count, int rotate_lines) {
+    if (rotate_count == 0 && rotate_lines == 0) {
+        return true;
+    }
+    return rotate_count >= 1 && rotate_count <= SESSION_MAX_ROTATE_FILES &&
+           rotate_lines >= 1;
+}
 
 session_manager_t* session_manager_create(int max_sessions, io_multiplexer_t *mux) {
     if (max_sessions <= 0 || max_sessions > MAX_SESSIONS) {
@@ -313,57 +321,87 @@ static void session_rotate_output_files(session_t *session) {
     if (!session || session->rotate_count <= 0) {
         return;
     }
-    
+
+    int keep = session->rotate_count;
+    if (keep > SESSION_MAX_ROTATE_FILES) {
+        keep = SESSION_MAX_ROTATE_FILES;
+    }
+
     char old_path[600];
     char new_path[600];
-    
-    /* Update file map for current file before rotation */
-    if (session->current_line_count > 0) {
-        int idx = session->file_map_count % MAX_ROTATE_FILES;
-        if (session->file_map_count < MAX_ROTATE_FILES) {
-            session->file_map_count++;
-        }
-        session->file_map[idx].start_line = session->total_lines_written - session->current_line_count + 1;
-        session->file_map[idx].end_line = session->total_lines_written;
-        snprintf(session->file_map[idx].filename, sizeof(session->file_map[idx].filename),
-                 "%s.0", session->output_file);
-        session->file_map_count++;
-        log_debug("File map entry %d: lines %llu-%llu in %s", 
-                  idx, session->file_map[idx].start_line, 
-                  session->file_map[idx].end_line, session->file_map[idx].filename);
-    }
-    
-    /* Remove oldest file (e.g., output.3 if rotate_count is 4) */
-    snprintf(old_path, sizeof(old_path), "%s.%d", session->output_file, session->rotate_count - 1);
-    unlink(old_path);  /* Ignore errors if file doesn't exist */
-    
-    /* Rotate files: .2 -> .3, .1 -> .2, .0 -> .1 */
-    for (int i = session->rotate_count - 2; i >= 0; i--) {
+
+    /* Remove the oldest file (e.g. output.3 when rotate_count is 4). */
+    snprintf(old_path, sizeof(old_path), "%s.%d", session->output_file, keep - 1);
+    unlink(old_path);
+
+    /* Shift .2 -> .3, .1 -> .2, .0 -> .1. */
+    for (int i = keep - 2; i >= 0; i--) {
         snprintf(old_path, sizeof(old_path), "%s.%d", session->output_file, i);
         snprintf(new_path, sizeof(new_path), "%s.%d", session->output_file, i + 1);
-        rename(old_path, new_path);  /* Ignore errors if file doesn't exist */
+        rename(old_path, new_path);
     }
-    
-    /* Close current file */
+
+    /* Close the current file and make it the new .0. */
     if (session->output_fd >= 0) {
         session_flush_output_log(session);
         close(session->output_fd);
         session->output_fd = -1;
     }
-    
-    /* Rename current file to .0 */
     snprintf(new_path, sizeof(new_path), "%s.0", session->output_file);
     rename(session->output_file, new_path);
-    
-    /* Open new file */
+
     session->output_fd = open(session->output_file, O_WRONLY | O_CREAT | O_TRUNC, 0644);
     if (session->output_fd < 0) {
-        log_error("Failed to open rotated output file '%s': %s", session->output_file, strerror(errno));
+        log_error("Failed to open rotated output file '%s': %s",
+                  session->output_file, strerror(errno));
     } else {
-        log_info("Rotated output file for session %s (lines: %d)", session->id, session->current_line_count);
+        log_info("Rotated output file for session %s (lines: %d)",
+                 session->id, session->current_line_count);
     }
-    
-    /* Reset line counter */
+
+    /* Age existing file-map entries along with their files. Entries for
+     * files removed by this rotation are dropped. The current file becomes
+     * the new .0 entry below. */
+    if (session->file_map_count > SESSION_MAX_ROTATE_FILES) {
+        session->file_map_count = SESSION_MAX_ROTATE_FILES;
+    }
+    int out = 0;
+    for (int i = 0; i < session->file_map_count; i++) {
+        int suffix = session->file_map[i].suffix + 1;
+        if (suffix >= keep) {
+            continue;
+        }
+        session->file_map[i].suffix = suffix;
+        snprintf(session->file_map[i].filename,
+                 sizeof(session->file_map[i].filename),
+                 "%s.%d", session->output_file, suffix);
+        if (out != i) {
+            session->file_map[out] = session->file_map[i];
+        }
+        out++;
+    }
+    session->file_map_count = out;
+
+    if (session->current_line_count > 0) {
+        if (session->file_map_count == SESSION_MAX_ROTATE_FILES) {
+            memmove(&session->file_map[0], &session->file_map[1],
+                    (SESSION_MAX_ROTATE_FILES - 1) * sizeof(session->file_map[0]));
+            session->file_map_count--;
+        }
+        int idx = session->file_map_count++;
+        session->file_map[idx].start_line =
+            session->total_lines_written - session->current_line_count + 1;
+        session->file_map[idx].end_line = session->total_lines_written;
+        session->file_map[idx].suffix = 0;
+        snprintf(session->file_map[idx].filename,
+                 sizeof(session->file_map[idx].filename),
+                 "%s.0", session->output_file);
+        log_debug("File map entry %d: lines %llu-%llu in %s", idx,
+                  (unsigned long long)session->file_map[idx].start_line,
+                  (unsigned long long)session->file_map[idx].end_line,
+                  session->file_map[idx].filename);
+    }
+
     session->current_line_count = 0;
 }
 
@@ -401,77 +439,67 @@ static void session_write_output_log(session_t *session, const char *data, size_
     if (!session || session->output_fd < 0 || !data || len == 0) {
         return;
     }
-    
-    /* Write to buffer and count newlines for rotation */
+
     for (size_t i = 0; i < len; i++) {
+        /* Keep the buffer invariant even after a failed flush. */
+        if (session->output_buffer_used >= session->output_buffer_size) {
+            session_flush_output_log(session);
+        }
+        if (session->output_fd < 0) {
+            return;
+        }
+
         session->output_buffer[session->output_buffer_used++] = data[i];
-        
-        /* Count newlines for both global tracking and per-file line mapping */
+
         if (data[i] == '\n') {
-            session->total_lines_written++;  /* Global counter (never resets) */
-            session->current_line_count++;   /* Per-file counter (resets on rotation) */
-            
-            if (session->rotate_count > 0) {
-                /* Check if rotation needed */
-                if (session->current_line_count >= session->rotate_lines) {
-                    /* Flush current buffer first */
-                    if (session->output_buffer_used > 0) {
-                        ssize_t written = write(session->output_fd, session->output_buffer, session->output_buffer_used);
-                        if (written < 0) {
-                            log_error("Failed to write to output file: %s", strerror(errno));
-                        } else if ((size_t)written < session->output_buffer_used) {
-                            /* Partial write: shift remaining data to front */
-                            memmove(session->output_buffer,
-                                    session->output_buffer + written,
-                                    session->output_buffer_used - (size_t)written);
-                            session->output_buffer_used -= (size_t)written;
-                        } else {
-                            session->output_buffer_used = 0;
-                        }
-                    }
-                    
-                    /* Rotate files */
-                    session_rotate_output_files(session);
+            session->total_lines_written++;
+            session->current_line_count++;
+
+            if (session->rotate_count > 0 &&
+                session->current_line_count >= session->rotate_lines) {
+                session_flush_output_log(session);
+                session_rotate_output_files(session);
+                if (session->output_fd < 0) {
+                    return;
                 }
             }
         }
-        
-        /* Flush if buffer full */
+
         if (session->output_buffer_used >= session->output_buffer_size) {
-            ssize_t written = write(session->output_fd, session->output_buffer, session->output_buffer_used);
-            if (written < 0) {
-                log_error("Failed to write to output file: %s", strerror(errno));
-            } else if ((size_t)written < session->output_buffer_used) {
-                /* Partial write: shift remaining data to front */
-                memmove(session->output_buffer,
-                        session->output_buffer + written,
-                        session->output_buffer_used - (size_t)written);
-                session->output_buffer_used -= (size_t)written;
-            } else {
-                session->output_buffer_used = 0;
-            }
+            session_flush_output_log(session);
         }
     }
 }
 
 static void session_flush_output_log(session_t *session) {
-    if (!session || session->output_fd < 0 || session->output_buffer_used == 0) {
+    if (!session) return;
+    if (session->output_fd < 0) {
+        session->output_buffer_used = 0;
         return;
     }
-    
-    /* Flush with retry on partial writes */
-    size_t remaining = session->output_buffer_used;
+
     size_t offset = 0;
-    while (remaining > 0) {
+    while (offset < session->output_buffer_used) {
         ssize_t written = write(session->output_fd,
-                                session->output_buffer + offset, remaining);
+                                session->output_buffer + offset,
+                                session->output_buffer_used - offset);
+        if (written > 0) {
+            offset += (size_t)written;
+            continue;
+        }
+        if (written < 0 && errno == EINTR) {
+            continue;
+        }
         if (written < 0) {
             log_error("Failed to flush output file: %s", strerror(errno));
-            break;
+        } else {
+            log_error("Failed to flush output file: short write");
         }
-        offset += (size_t)written;
-        remaining -= (size_t)written;
+        break;
     }
+
+    /* On error, drop the buffered bytes rather than appending past the
+     * allocation on the next write. */
     session->output_buffer_used = 0;
 }
 
@@ -847,7 +875,13 @@ const char* session_manager_create_session_as_user(session_manager_t *mgr,
         log_error("Invalid parameters");
         return NULL;
     }
-    
+
+    if (!session_rotation_valid(rotate_count, rotate_lines)) {
+        log_error("Invalid rotation parameters: count=%d lines=%d",
+                  rotate_count, rotate_lines);
+        return NULL;
+    }
+
     if (mgr->session_count >= mgr->max_sessions) {
         log_error("Maximum sessions reached (%d)", mgr->max_sessions);
         return NULL;
@@ -1625,35 +1659,39 @@ static char* read_lines_from_file(const char *filepath,
         return NULL;
     }
     
-    char line_buffer[4096];
+    char *line_buffer = NULL;
+    size_t line_capacity = 0;
     session_line_no_t current_line = 1;
-    
-    while (fgets(line_buffer, sizeof(line_buffer), fp)) {
+
+    /* getline() counts real newline-terminated lines, not fixed-size chunks. */
+    ssize_t line_len;
+    while ((line_len = getline(&line_buffer, &line_capacity, fp)) >= 0) {
         if (current_line >= start_line && current_line <= end_line) {
-            size_t line_len = strlen(line_buffer);
-            
-            /* Expand buffer if needed */
-            while (result_size + line_len >= result_capacity) {
+            size_t len = (size_t)line_len;
+
+            while (result_size + len >= result_capacity) {
                 result_capacity *= 2;
                 char *new_result = realloc(result, result_capacity);
                 if (!new_result) {
+                    free(line_buffer);
                     free(result);
                     fclose(fp);
                     return NULL;
                 }
                 result = new_result;
             }
-            
-            memcpy(result + result_size, line_buffer, line_len);
-            result_size += line_len;
+
+            memcpy(result + result_size, line_buffer, len);
+            result_size += len;
         }
-        
+
         current_line++;
         if (current_line > end_line) {
             break;
         }
     }
-    
+
+    free(line_buffer);
     fclose(fp);
     *out_len = result_size;
     return result;
@@ -1696,8 +1734,8 @@ char* session_read_line_range(session_t *session,
               start_line, end_line, session->id, session->total_lines_written, session->file_map_count);
     
     /* Check rotated files (in file_map) - iterate over all valid entries */
-    int entries_to_check = (session->file_map_count < MAX_ROTATE_FILES) ?
-                           session->file_map_count : MAX_ROTATE_FILES;
+    int entries_to_check = (session->file_map_count < SESSION_MAX_ROTATE_FILES) ?
+                           session->file_map_count : SESSION_MAX_ROTATE_FILES;
     for (int i = 0; i < entries_to_check; i++) {
         if (start_line <= session->file_map[i].end_line &&
             end_line >= session->file_map[i].start_line) {

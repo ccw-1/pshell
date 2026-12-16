@@ -16,7 +16,7 @@
 static void reset_sequence(vt100_parser_t *parser) {
     memset(&parser->current_seq, 0, sizeof(parser->current_seq));
     parser->param_count = 0;
-    parser->current_param = 0;
+    parser->current_param = -1;  /* -1: no digits seen for this parameter */
     parser->colon_mask = 0;
     parser->private_mode = false;
     parser->osc_len = 0;
@@ -64,30 +64,38 @@ static vt100_seq_type_t parse_csi_sequence(char final_char, int *params, int par
 
 /* Finalize CSI sequence */
 static bool finalize_csi(vt100_parser_t *parser, char final_char, vt100_sequence_t *seq) {
-    /* Add current parameter if being built */
+    bool had_parameter = parser->param_count > 0 || parser->current_param >= 0;
+
+    /* Append the final parameter. A trailing empty field after ';' is an
+     * explicit zero, while a completely parameterless CSI keeps count 0 so
+     * the defaults below apply. */
     if (parser->param_count < VT100_MAX_PARAMS) {
-        parser->params[parser->param_count++] = parser->current_param;
+        if (parser->current_param >= 0) {
+            parser->params[parser->param_count++] = parser->current_param;
+        } else if (parser->param_count > 0) {
+            parser->params[parser->param_count++] = 0;
+        }
     }
-    
+
     /* Build sequence */
     seq->type = parse_csi_sequence(final_char, parser->params, parser->param_count, parser->private_mode);
     seq->final_char = final_char;
     seq->private_mode = parser->private_mode;
     seq->param_count = parser->param_count;
     seq->colon_mask = parser->colon_mask;
-    
+
     /* Colon sub-parameters only have a meaning in SGR */
     if (parser->colon_mask && final_char != 'm') {
         seq->type = VT100_SEQ_UNKNOWN;
     }
-    
+
     /* Copy parameters */
     for (int i = 0; i < parser->param_count && i < VT100_MAX_PARAMS; i++) {
         seq->params[i] = parser->params[i];
     }
-    
+
     /* Default parameters for common sequences */
-    if (seq->param_count == 0) {
+    if (!had_parameter) {
         switch (seq->type) {
             case VT100_SEQ_CURSOR_UP:
             case VT100_SEQ_CURSOR_DOWN:
@@ -235,6 +243,9 @@ bool vt100_parser_feed(vt100_parser_t *parser, char ch, vt100_sequence_t *seq) {
                 return false;
             } else if (ch >= '0' && ch <= '9') {
                 /* Build parameter with overflow check */
+                if (parser->current_param < 0) {
+                    parser->current_param = 0;
+                }
                 if (parser->current_param > (INT_MAX - 9) / 10) {
                     parser->current_param = INT_MAX;
                 } else {
@@ -244,15 +255,17 @@ bool vt100_parser_feed(vt100_parser_t *parser, char ch, vt100_sequence_t *seq) {
             } else if (ch == ';') {
                 /* Parameter separator */
                 if (parser->param_count < VT100_MAX_PARAMS) {
-                    parser->params[parser->param_count++] = parser->current_param;
-                    parser->current_param = 0;
+                    parser->params[parser->param_count++] =
+                        parser->current_param >= 0 ? parser->current_param : 0;
+                    parser->current_param = -1;
                 }
                 return false;
             } else if (ch == ':') {
                 /* Sub-parameter separator (38:2::r:g:b, 4:3) */
                 if (parser->param_count < VT100_MAX_PARAMS) {
-                    parser->params[parser->param_count++] = parser->current_param;
-                    parser->current_param = 0;
+                    parser->params[parser->param_count++] =
+                        parser->current_param >= 0 ? parser->current_param : 0;
+                    parser->current_param = -1;
                     if (parser->param_count < VT100_MAX_PARAMS) {
                         parser->colon_mask |= 1u << parser->param_count;
                     }

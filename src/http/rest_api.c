@@ -254,7 +254,13 @@ static void handle_create_session(http_request_t *req, http_response_t *resp, vo
                                  "Invalid rows (1-512), cols (1-1024), or scrollback_lines (0-100000)");
         return;
     }
-    
+    if (!session_rotation_valid(rotate_count, rotate_lines)) {
+        json_free(json);
+        http_response_send_error(resp, HTTP_STATUS_BAD_REQUEST,
+                                 "Invalid rotation (count 1-32 and lines >= 1, or both 0)");
+        return;
+    }
+
     /* Use default shell if command not specified */
     if (!command) {
         command = get_default_shell();
@@ -571,26 +577,12 @@ static void handle_expect_pattern(http_request_t *req, http_response_t *resp, vo
     /* Build response */
     char response[4096];
     if (result == EXPECT_MATCHED) {
-        /* Escape matched text for JSON */
-        char escaped_text[1024] = {0};
-        if (match.matched_text) {
-            const char *src = match.matched_text;
-            char *dst = escaped_text;
-            size_t remaining = sizeof(escaped_text) - 1;
-            
-            while (*src && remaining > 1) {
-                if (*src == '"' || *src == '\\') {
-                    if (remaining > 2) {
-                        *dst++ = '\\';
-                        remaining--;
-                    }
-                }
-                *dst++ = *src++;
-                remaining--;
-            }
-            *dst = '\0';
-        }
-        
+        /* Escape matched text for JSON. str_json_escape() also escapes
+         * control bytes and truncates on an escape boundary. */
+        char escaped_text[1024];
+        str_json_escape(escaped_text, sizeof(escaped_text),
+                        match.matched_text ? match.matched_text : "");
+
         snprintf(response, sizeof(response),
                 "{\"status\":\"matched\",\"matched_text\":\"%s\",\"start\":%zu,\"end\":%zu}",
                 escaped_text, match.start, match.end);
