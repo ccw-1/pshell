@@ -4,6 +4,98 @@
 #include <string.h>
 #include <stdio.h>
 
+/* GNU regex (glibc) reads \b, \< and \> as word boundaries. The BSD engine
+ * behind macOS and the BSDs only knows the bracketed forms, so expand the
+ * escapes on those platforms and keep one pattern meaning everywhere. */
+#if defined(__APPLE__) || defined(__FreeBSD__) || defined(__NetBSD__) || defined(__OpenBSD__)
+
+/* 1 when c is a word character, 0 when it is not, -1 when the pattern text
+ * at that point is not a plain literal (class, group, escape). */
+static int literal_wordness(const char *pattern, size_t i, size_t len) {
+    if (i >= len) return 0;  /* pattern edge behaves as a non-word character */
+    char c = pattern[i];
+    if (c == ']' || c == '[' || c == '(' || c == ')' || c == '\\' ||
+        c == '|' || c == '*' || c == '+' || c == '?' || c == '{' || c == '}' ||
+        c == '^' || c == '$' || c == '.') {
+        return -1;
+    }
+    return ((c >= '0' && c <= '9') || (c >= 'A' && c <= 'Z') ||
+            (c >= 'a' && c <= 'z') || c == '_') ? 1 : 0;
+}
+
+/* Return a pattern with the word-boundary escapes expanded, or NULL when the
+ * pattern holds none the translation can decide on its own. */
+static char *expand_word_boundaries(const char *pattern) {
+    size_t len = strlen(pattern);
+    char *out = malloc(len * 7 + 8);
+    if (!out) return NULL;
+
+    bool changed = false;
+    bool in_bracket = false;
+    size_t o = 0;
+
+    for (size_t i = 0; i < len; i++) {
+        char c = pattern[i];
+
+        if (c == '\\' && i + 1 < len) {
+            char esc = pattern[i + 1];
+            const char *repl = NULL;
+
+            if (!in_bracket) {
+                if (esc == '<') {
+                    repl = "[[:<:]]";
+                } else if (esc == '>') {
+                    repl = "[[:>:]]";
+                } else if (esc == 'b') {
+                    int prev = (o > 0) ? literal_wordness(out, o - 1, o) : 0;
+                    int next = literal_wordness(pattern, i + 2, len);
+                    if (prev == 0 && next == 1) {
+                        repl = "[[:<:]]";      /* word start */
+                    } else if (prev == 1 && next == 0) {
+                        repl = "[[:>:]]";      /* word end */
+                    }
+                    /* Matching two word characters, or a neighbour whose
+                     * literalness is unknown: leave \b as it is. */
+                }
+            }
+
+            if (repl) {
+                memcpy(out + o, repl, 7);
+                o += 7;
+                i++;
+                changed = true;
+                continue;
+            }
+
+            out[o++] = c;
+            out[o++] = esc;
+            i++;
+            continue;
+        }
+
+        if (!in_bracket && c == '[') in_bracket = true;
+        else if (in_bracket && c == ']') in_bracket = false;
+        out[o++] = c;
+    }
+
+    out[o] = '\0';
+
+    if (!changed) {
+        free(out);
+        return NULL;
+    }
+    return out;
+}
+
+#else
+
+static char *expand_word_boundaries(const char *pattern) {
+    (void)pattern;
+    return NULL;
+}
+
+#endif
+
 pattern_matcher_t *pattern_matcher_create(const char *pattern, bool case_sensitive) {
     if (!pattern) {
         log_error("Invalid pattern");
@@ -29,7 +121,10 @@ pattern_matcher_t *pattern_matcher_create(const char *pattern, bool case_sensiti
     }
     
     /* Compile regex */
-    int ret = regcomp(&matcher->regex, pattern, matcher->cflags);
+    char *expanded = expand_word_boundaries(pattern);
+    int ret = regcomp(&matcher->regex, expanded ? expanded : pattern,
+                      matcher->cflags);
+    free(expanded);
     if (ret != 0) {
         char error_buf[256];
         regerror(ret, &matcher->regex, error_buf, sizeof(error_buf));
