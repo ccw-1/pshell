@@ -187,8 +187,16 @@ bool pty_set_raw_mode(pty_t *pty) {
         return false;
     }
     
-    // Set raw mode
-    cfmakeraw(&raw);
+    /* Set raw mode. macOS hides cfmakeraw behind _DARWIN_C_SOURCE, which
+     * -D_POSIX_C_SOURCE=200809L removes, so apply its adjustments here. */
+    raw.c_iflag &= ~(tcflag_t)(IGNBRK | BRKINT | PARMRK | ISTRIP | INLCR |
+                               IGNCR | ICRNL | IXON);
+    raw.c_oflag &= ~(tcflag_t)OPOST;
+    raw.c_lflag &= ~(tcflag_t)(ECHO | ECHONL | ICANON | ISIG | IEXTEN);
+    raw.c_cflag &= ~(tcflag_t)(CSIZE | PARENB);
+    raw.c_cflag |= (tcflag_t)CS8;
+    raw.c_cc[VMIN] = 1;
+    raw.c_cc[VTIME] = 0;
     
     if (tcsetattr(pty->master_fd, TCSANOW, &raw) < 0) {
         log_error("Failed to set raw mode: %s", strerror(errno));
