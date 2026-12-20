@@ -3,6 +3,10 @@ CC = cc
 CFLAGS = -Wall -Wextra -std=c99 -D_POSIX_C_SOURCE=200809L -D_DEFAULT_SOURCE -g -O2 -pthread
 LDFLAGS = -pthread
 
+# Included .d files define rules of their own, so pin the default goal before
+# any of them is read; otherwise plain "make" builds a single stale object.
+.DEFAULT_GOAL := all
+
 # Platform detection
 UNAME_S := $(shell uname -s)
 ifeq ($(UNAME_S),Linux)

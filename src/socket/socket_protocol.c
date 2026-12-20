@@ -19,6 +19,7 @@
 #include <unistd.h>
 #include <errno.h>
 #include <pthread.h>
+#include <poll.h>
 #include <sys/socket.h>
 
 /* Socket expects run on a detached worker thread, so a longer cap is safe
@@ -774,7 +775,20 @@ static void send_fd_response(int fd, const char *response) {
 static bool expect_client_gone(void *user_data) {
     int fd = (int)(intptr_t)user_data;
     char c;
+#ifdef MSG_DONTWAIT
     ssize_t n = recv(fd, &c, 1, MSG_PEEK | MSG_DONTWAIT);
+#else
+    /* macOS defines no MSG_DONTWAIT. Poll first, so the peek below cannot
+     * block when the client has nothing to say. */
+    struct pollfd pfd;
+    pfd.fd = fd;
+    pfd.events = POLLIN;
+    pfd.revents = 0;
+    int pr = poll(&pfd, 1, 0);
+    if (pr < 0) return errno != EINTR;
+    if (pr == 0) return false;
+    ssize_t n = recv(fd, &c, 1, MSG_PEEK);
+#endif
     if (n == 0) return true;
     if (n < 0 && errno != EAGAIN && errno != EWOULDBLOCK && errno != EINTR) return true;
     return false;
