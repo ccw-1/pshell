@@ -4,9 +4,9 @@
 #include <string.h>
 #include <stdio.h>
 
-/* GNU regex (glibc) reads \b, \< and \> as word boundaries. The BSD engine
- * behind macOS and the BSDs only knows the bracketed forms, so expand the
- * escapes on those platforms and keep one pattern meaning everywhere. */
+/* GNU regex (glibc) reads \b, \<, \>, \s, \d and \w as extras. The BSD
+ * engine behind macOS and the BSDs knows none of them, so expand the escapes
+ * to bracketed classes there and keep one pattern meaning everywhere. */
 #if defined(__APPLE__) || defined(__FreeBSD__) || defined(__NetBSD__) || defined(__OpenBSD__)
 
 /* 1 when c is a word character, 0 when it is not, -1 when the pattern text
@@ -23,11 +23,11 @@ static int literal_wordness(const char *pattern, size_t i, size_t len) {
             (c >= 'a' && c <= 'z') || c == '_') ? 1 : 0;
 }
 
-/* Return a pattern with the word-boundary escapes expanded, or NULL when the
- * pattern holds none the translation can decide on its own. */
+/* Return a pattern with GNU escapes expanded, or NULL when the pattern holds
+ * none the translation can decide on its own. */
 static char *expand_word_boundaries(const char *pattern) {
     size_t len = strlen(pattern);
-    char *out = malloc(len * 7 + 8);
+    char *out = malloc(len * 12 + 8);
     if (!out) return NULL;
 
     bool changed = false;
@@ -46,6 +46,18 @@ static char *expand_word_boundaries(const char *pattern) {
                     repl = "[[:<:]]";
                 } else if (esc == '>') {
                     repl = "[[:>:]]";
+                } else if (esc == 's') {
+                    repl = "[[:space:]]";
+                } else if (esc == 'S') {
+                    repl = "[^[:space:]]";
+                } else if (esc == 'd') {
+                    repl = "[0-9]";
+                } else if (esc == 'D') {
+                    repl = "[^0-9]";
+                } else if (esc == 'w') {
+                    repl = "[[:alnum:]_]";
+                } else if (esc == 'W') {
+                    repl = "[^[:alnum:]_]";
                 } else if (esc == 'b') {
                     int prev = (o > 0) ? literal_wordness(out, o - 1, o) : 0;
                     int next = literal_wordness(pattern, i + 2, len);
@@ -60,8 +72,9 @@ static char *expand_word_boundaries(const char *pattern) {
             }
 
             if (repl) {
-                memcpy(out + o, repl, 7);
-                o += 7;
+                size_t rlen = strlen(repl);
+                memcpy(out + o, repl, rlen);
+                o += rlen;
                 i++;
                 changed = true;
                 continue;
