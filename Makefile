@@ -14,6 +14,10 @@ ifeq ($(UNAME_S),Linux)
 endif
 ifeq ($(UNAME_S),Darwin)
     LDFLAGS += -lutil
+    # -D_POSIX_C_SOURCE=200809L narrows Darwin's namespace: cfmakeraw,
+    # setgroups and other libc extensions drop out of the headers. Ask for
+    # the full set on macOS only.
+    CFLAGS += -D_DARWIN_C_SOURCE
 endif
 ifeq ($(UNAME_S),SunOS)
     LDFLAGS += -lsocket -lnsl
