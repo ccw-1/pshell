@@ -1,6 +1,7 @@
 #include "pshell/http_server.h"
 #include "pshell/logger.h"
 #include "pshell/string_utils.h"
+#include "pshell/net_utils.h"
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -437,6 +438,8 @@ bool http_server_handle_connection(http_server_t *server) {
         return false;
     }
     
+    accepted_socket_set_blocking(client_fd);
+
     /* Bound client I/O so a stalled or idle client cannot block the event
      * loop forever. read()/write() on this fd fail with EAGAIN/EWOULDBLOCK
      * after HTTP_CLIENT_IO_TIMEOUT_SEC, and the n <= 0 check below closes

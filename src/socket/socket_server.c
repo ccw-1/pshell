@@ -1,6 +1,7 @@
 #include "pshell/socket_server.h"
 #include "pshell/expect_engine.h"
 #include "pshell/logger.h"
+#include "pshell/net_utils.h"
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -214,6 +215,8 @@ bool socket_server_handle_connection(socket_server_t *server) {
         return false;
     }
     
+    accepted_socket_set_blocking(client_fd);
+
     /* Set socket timeout (5 seconds) */
     struct timeval tv;
     tv.tv_sec = 5;
