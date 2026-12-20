@@ -146,7 +146,7 @@ All operations return JSON responses.
 - **Pure POSIX**: No platform-specific code
 - **Standard APIs**: posix_openpt, regex.h, sockets
 - **Minimal Dependencies**: No external libraries
-- **Tested Platforms**: Linux (verified); macOS, BSD, Solaris, AIX, z/OS (planned)
+- **Tested Platforms**: Linux and macOS arm64 (verified); BSD, Solaris, AIX and z/OS use the same POSIX sources but are untested
 
 ### 2. Simplicity
 
@@ -334,36 +334,34 @@ Use **tmux/screen** when:
 
 ## Project Status
 
-**Current Phase**: Phase 10 Complete (v1.1.0)
+**Current release**: 1.3.0 (tag `v1.3.0`), with unreleased macOS support and review fixes on `main`.
 
-All phases through 10 are implemented: core infrastructure, HTTP server, Unix
+All original phases are implemented: core infrastructure, HTTP server, Unix
 socket server, session management, terminal emulation, REST API, pattern
-matching, web interface, CLI clients (pshell-client + pshellctl), and testing
-(unit + integration tests via `make test` / `make check`).
+matching, web interface, CLI clients (pshell-client, pshellctl, pshell-mcp)
+and testing. Documentation now lives in the [User's Guide](../docs/GUIDE.md),
+[docs/](../docs) and this wiki; [PROGRESS.md](../PROGRESS.md) and
+[IMPLEMENTATION_PLAN.md](../IMPLEMENTATION_PLAN.md) are historical records.
 
-See [Progress](../PROGRESS.md) for detailed implementation status and
-[Implementation Plan](../IMPLEMENTATION_PLAN.md) for the original roadmap.
+See the [Changelog](../CHANGELOG.md) for changes since 1.3.0 and [TODO](../TODO.md)
+for open work.
 
 ### Completed Features (summary)
 
-**Phase 1-4**:
-- Core infrastructure (PTY, process spawning, event loop, config, logging)
-- HTTP server and REST API foundation
-- Unix socket server and JSON protocol
-- Session management
+**Core**:
+- PTY sessions, process spawning, event loop, configuration, logging
+- HTTP server, REST API and Unix socket with a JSON protocol
+- Session management, privilege separation, configurable default shell
 
-**Phase 5-7**:
-- Terminal emulation (VT100/xterm, screen buffer, scrollback)
-- REST API integration (send, output, screen, resize, expect)
-- Pattern matching (POSIX regex, expect engine)
+**Terminal and automation**:
+- VT100/xterm emulation: screen buffer, scrollback, alternate screen, DEC private modes
+- UTF-8 with wide characters and grapheme clusters
+- POSIX regex expect over a 256 KB sliding window, 16 concurrent waits per session
+- Interactive `pshellctl attach`/`detach`
+- Output logging with rotation and global line ranges
 
-**Phase 8-10**:
-- Web interface (browser-based debugging)
-- CLI clients (pshell-client, pshellctl, pshell-mcp)
-- Testing (unit + integration tests)
-
-Remaining: Phase 11 (Documentation & Examples) and the improvement roadmap in
-[TODO](../TODO.md).
+**Interfaces**:
+- Web interface, CLI clients and the MCP server
 
 ## Getting Involved
 
@@ -376,7 +374,7 @@ Remaining: Phase 11 (Documentation & Examples) and the improvement roadmap in
 ### For Developers
 
 - Review [Architecture](architecture.md)
-- Read [Progress](../PROGRESS.md) and [TODO](../TODO.md)
+- Read the [Changelog](../CHANGELOG.md) and [TODO](../TODO.md)
 - Open an issue or pull request on GitHub
 
 ### For Operators
@@ -392,9 +390,9 @@ Remaining: Phase 11 (Documentation & Examples) and the improvement roadmap in
 
 ## License
 
-License: TBD (no license file is present yet).
+MIT License, see [LICENSE](../LICENSE).
 
 ---
 
-**Last Updated**: 2026-10-13  
-**Version**: 1.1.0
+**Last Updated**: 2026-12-20
+**Version**: 1.3.0

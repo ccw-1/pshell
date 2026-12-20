@@ -137,8 +137,10 @@ curl "http://localhost:8080/api/sessions/$SESSION_ID/scrollback?start_line=0&cou
 
 1. **Buffer Size**: Once the buffer is full, oldest lines are discarded (FIFO)
 2. **Line Indexing**: Lines are indexed from 0 (oldest) to scrollback_used-1 (newest)
-3. **Invalid Range**: Requesting lines outside the valid range returns an error
-4. **Memory**: Large scrollback buffers consume more memory per session
+3. **Invalid Range**: A `start_line` outside `0..scrollback_used-1` returns an error; a `count` that runs past the newest line is clamped to the lines available
+4. **Answer Budget**: One response stops at `SESSION_SCROLLBACK_MAX_BYTES` (48 KB) and always includes at least one line. `count` in the response is the number of lines really returned, which can be smaller than the requested count
+5. **Line Length**: Lines are not truncated (since 1.3.0); a long line is returned whole
+6. **Memory**: Large scrollback buffers consume more memory per session
 
 ## Error Handling
 
@@ -188,11 +190,17 @@ int session_get_scrollback_size(const session_t *session);
 // Get number of lines currently in buffer
 int session_get_scrollback_used(const session_t *session);
 
-// Get specific line from scrollback buffer
+// Get one line (caller supplies the buffer and its size)
 ssize_t session_get_scrollback_line(const session_t *session, 
                                     int line_index, 
                                     char *buffer, 
                                     size_t size);
+
+// Build the inside of a JSON array of lines, capped at max_bytes
+// (at least one line). out_count receives the number of lines.
+char *session_get_scrollback_json(const session_t *session,
+                                  int start_line, int count,
+                                  size_t max_bytes, int *out_count);
 ```
 
 ### Buffer Management

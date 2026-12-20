@@ -1,10 +1,15 @@
 # pshell Implementation Progress
 
-## Current Status: Phase 10 Complete ✅
+> **Historical record (frozen at v1.1.0, 2026-10-13).** This page describes the
+> phased build. Current state is in [README.md](README.md) and
+> [CHANGELOG.md](CHANGELOG.md); usage is in [docs/GUIDE.md](docs/GUIDE.md);
+> open work is in [TODO.md](TODO.md).
 
-**Last Updated**: 2026-10-13
-**Build Status**: ✅ All binaries compile successfully (pshell, pshell-client, pshellctl)
-**Test Status**: ✅ All unit tests pass (9/9 terminal emulation + 8/8 pattern matching tests)
+## Status at Freeze: Phase 10 Complete ✅
+
+**Last Updated**: 2026-10-13 (frozen; see the banner above)
+**Build Status**: ✅ All binaries compile successfully (pshell, pshell-client, pshellctl, pshell-mcp)
+**Test Status**: ✅ 37 unit tests (29 terminal emulation, 8 pattern matching) plus the integration suites
 **Integration Status**: ✅ Socket control utility (pshellctl) fully functional
 **Security**: ✅ HTTP disabled by default, Unix socket enabled (multi-user safe)
 **Configuration**: ✅ PSHELL_SOCKET_PATH environment variable support

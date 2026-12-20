@@ -654,4 +654,4 @@ cat /tmp/script-session.log
 
 - [Scrollback Buffer API](API_SCROLLBACK.md) - In-memory terminal history
 - [Escape Sequences](ESCAPE_SEQUENCES.md) - Terminal control codes
-- [REST API Reference](../wiki/api-reference.md) - Complete API documentation
+- [REST API](GUIDE.md#the-rest-api) - REST API chapter in the User's Guide

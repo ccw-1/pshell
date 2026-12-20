@@ -11,7 +11,9 @@ Welcome to the pshell project wiki. This documentation covers the design, implem
 
 ## Project Status
 
-**Current Phase**: Phase 10 Complete ✅
+**Current release**: 1.3.0 (tag `v1.3.0`), with unreleased macOS support and review fixes on `main`. See the [Changelog](../CHANGELOG.md) for changes and [TODO.md](../TODO.md) for open work.
+
+The original phase plan is complete:
 
 - ✅ **Phase 1**: Core Infrastructure (PTY, I/O, Config, Logging)
 - ✅ **Phase 2**: HTTP Server (Custom HTTP server, REST API)
@@ -21,9 +23,9 @@ Welcome to the pshell project wiki. This documentation covers the design, implem
 - ✅ **Phase 6**: REST API Integration
 - ✅ **Phase 7**: Pattern Matching
 - ✅ **Phase 8**: Web Interface
-- ✅ **Phase 9**: CLI Clients (pshell-client + pshellctl)
+- ✅ **Phase 9**: CLI Clients (pshell-client + pshellctl + pshell-mcp)
 - ✅ **Phase 10**: Testing (unit + integration tests)
-- ⏳ **Phase 11**: Documentation & Examples
+- ✅ **Phase 11**: Documentation and examples (User's Guide, MCP and maintenance docs)
 
 ## What's Working
 
@@ -49,7 +51,7 @@ curl http://127.0.0.1:8080/api/sessions
 - Non-blocking I/O
 - Event loop integration
 
-**REST API Endpoints** (15 routes):
+**REST API Endpoints** (14 routes):
 - `GET /api/health` - Health check (unauthenticated)
 - `GET /api/status` - Server status
 - `POST /api/sessions` - Create session (supports `scrollback_lines` parameter)
@@ -99,9 +101,10 @@ All core components are implemented and working:
 ### For Developers
 - [Architecture](architecture.md) - System design and components
 - [Project Overview](overview.md) - High-level project description
-- [Implementation Plan](../IMPLEMENTATION_PLAN.md) - Development roadmap
-- [Progress](../PROGRESS.md) - Current status and next steps
-- [Expect Buffer Implementation](../EXPECT_BUFFER_IMPLEMENTATION.md) - Expect buffer internals
+- [Implementation Plan](../IMPLEMENTATION_PLAN.md) - Original development roadmap (historical)
+- [Progress](../PROGRESS.md) - Historical implementation status
+- [Expect Buffer Implementation](../EXPECT_BUFFER_IMPLEMENTATION.md) - Historical expect buffer notes (superseded)
+- [Changelog](../CHANGELOG.md) - Release history
 - [TODO](../TODO.md) - Known issues and improvement roadmap
 
 ## Key Design Decisions
@@ -138,17 +141,15 @@ curl -X POST http://127.0.0.1:8080/api/sessions \
 
 ## Next Steps
 
-1. **Documentation & Examples** (Phase 11)
-   - Consolidate API reference material
-   - Expand usage examples
-   - Keep wiki pages in sync with the code
+1. **Documentation**
+   - Keep the README, wiki and `docs/` pages in sync with the code
+   - Extend the User's Guide when new options appear
 
 2. **Improvement Roadmap** (see [TODO.md](../TODO.md))
    - Expand test coverage
-   - Expect buffer sizing and precision improvements
    - Config reload support (currently not implemented)
 
-See [PROGRESS.md](../PROGRESS.md) for detailed status and [IMPLEMENTATION_PLAN.md](../IMPLEMENTATION_PLAN.md) for complete roadmap.
+See [CHANGELOG.md](../CHANGELOG.md) for release history. [PROGRESS.md](../PROGRESS.md) and [IMPLEMENTATION_PLAN.md](../IMPLEMENTATION_PLAN.md) are historical records.
 
 ## Contributing
 

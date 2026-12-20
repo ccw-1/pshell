@@ -5,25 +5,27 @@ A lightweight, portable C-based programmable shell daemon with virtual terminal 
 ## 📚 Key Documentation
 
 - **[User's Guide](docs/GUIDE.md)** ([PDF](docs/GUIDE.pdf)) - Installation, concepts, every command, REST API, MCP server, troubleshooting
-- **[Implementation Plan](IMPLEMENTATION_PLAN.md)** - Complete technical implementation plan with architecture, phases, and specifications
 - **[MCP Server](docs/MCP_SERVER.md)** - Model Context Protocol server for AI agents (auto-starts the daemon)
-- **[Wiki Home](wiki/index.md)** - Complete documentation index organized by audience
 - **[Maintenance Guide](docs/MAINTENANCE.md)** - Operations, monitoring, troubleshooting, and maintenance procedures
+- **[Wiki Home](wiki/index.md)** - Documentation index organized by audience
+- **[Changelog](CHANGELOG.md)** - Release history
+- **[Implementation Plan](IMPLEMENTATION_PLAN.md)** - Original technical plan; kept for history
 
 ## Features
 
 - **Multiple PTY Sessions**: Manage multiple concurrent pseudo-terminal sessions (like tmux)
-- **VT100/xterm Emulation**: Full terminal emulation with screen buffer and configurable scrollback
+- **VT100/xterm Emulation**: Screen buffer, scrollback, alternate screen and DEC private modes; UTF-8 with wide characters and grapheme clusters
 - **Scrollback Buffer**: Configurable scrollback buffer size (default 1000 lines) with API access to retrieve terminal history
-- **Expect Pattern Matching**: Dedicated expect buffer with line position tracking for reliable automation
+- **Expect Pattern Matching**: POSIX extended regex waits over a 256 KB sliding output window, with up to 16 concurrent expects per session
+- **Interactive Attach**: `pshellctl attach` follows a session live from a terminal; `Ctrl-]` or `pshellctl detach` leaves it running
 - **REST API**: Simple HTTP/REST API for external control (no external dependencies)
 - **Unix Socket Control**: Local control via Unix domain socket with `pshellctl` utility
-- **Pattern Matching**: POSIX regex-based expect-like automation with dual-write architecture
 - **Web Interface**: Browser-based debugging and control interface
 - **MCP Server**: Model Context Protocol (stdio) server for AI agents; starts the daemon automatically
+- **Output Logging**: Optional per-session log with rotation and global line-range reads
 - **Privilege Separation**: Sessions can run as specific users when daemon runs as root
 - **Configurable Default Shell**: Optional command parameter with configurable default shell
-- **Portable**: Pure POSIX implementation - runs on Linux, macOS, BSD, Solaris, AIX, z/OS
+- **Portable**: Pure C99 and POSIX; tested on Linux and macOS, intended for other POSIX systems
 - **Minimal Dependencies**: No external libraries required (except POSIX standard)
 
 ## Quick Start
@@ -305,9 +307,9 @@ External Clients (REST/Web/pshellctl)
 
 ### 🔧 Technical Documentation
 
-- **[EXPECT_BUFFER_IMPLEMENTATION.md](EXPECT_BUFFER_IMPLEMENTATION.md)** - Expect buffer architecture and implementation details
+- **[EXPECT_BUFFER_IMPLEMENTATION.md](EXPECT_BUFFER_IMPLEMENTATION.md)** - Historical expect buffer notes (superseded by the sliding window described in the User's Guide)
 - **[MCP_SERVER.md](docs/MCP_SERVER.md)** - MCP server for AI agents (tools, auto-start, client config)
-- **[MAINTENANCE.md](MAINTENANCE.md)** - Complete maintenance guide with debugging and troubleshooting
+- **[MAINTENANCE.md](docs/MAINTENANCE.md)** - Complete maintenance guide with debugging and troubleshooting
 - **[TODO.md](TODO.md)** - Known issues, future improvements, and feature roadmap
 
 ### Quick Links by Role
@@ -327,12 +329,12 @@ External Clients (REST/Web/pshellctl)
 
 #### For Developers
 - [Project Overview](wiki/overview.md) - High-level project description
-- **[Implementation Plan](IMPLEMENTATION_PLAN.md)** - Complete technical plan
+- **[Implementation Plan](IMPLEMENTATION_PLAN.md)** - Original technical plan (historical)
 - [Architecture](wiki/architecture.md) - Technical architecture deep dive
 - [Wiki Home](wiki/index.md) - Documentation index
 - [MCP Server](docs/MCP_SERVER.md) - MCP server for AI agents
-- [Expect Buffer Implementation](EXPECT_BUFFER_IMPLEMENTATION.md) - Expect buffer internals
-- [Progress](PROGRESS.md) - Implementation status
+- [Expect Buffer Implementation](EXPECT_BUFFER_IMPLEMENTATION.md) - Historical expect buffer notes (superseded)
+- [Progress](PROGRESS.md) - Historical implementation status
 - [Changelog](CHANGELOG.md) - Release history
 
 ## Requirements
@@ -362,12 +364,9 @@ External Clients (REST/Web/pshellctl)
 
 ## Supported Platforms
 
-- Linux (all distributions)
-- macOS (10.x+)
-- FreeBSD/OpenBSD/NetBSD
-- Solaris/illumos
-- AIX
-- z/OS
+- Linux (tested)
+- macOS (tested on arm64)
+- FreeBSD/OpenBSD/NetBSD, Solaris/illumos, AIX, z/OS (same POSIX sources; not tested here)
 
 ## Configuration
 
@@ -690,19 +689,7 @@ make test
 
 ### Development Roadmap
 
-See **[IMPLEMENTATION_PLAN.md](IMPLEMENTATION_PLAN.md)** for detailed 14-week development plan:
-
-1. Core Infrastructure (Weeks 1-2)
-2. HTTP Server (Weeks 3-4)
-3. Unix Socket Server (Week 5)
-4. Session Management (Week 6)
-5. Terminal Emulation (Weeks 7-8)
-6. REST API (Week 9)
-7. Pattern Matching (Week 10)
-8. Web Interface (Week 11)
-9. CLI Client (Week 12)
-10. Testing (Week 13)
-11. Documentation (Week 14)
+The 14-week plan in **[IMPLEMENTATION_PLAN.md](IMPLEMENTATION_PLAN.md)** is kept for history. The planned phases (core infrastructure, HTTP and socket servers, sessions, terminal emulation, REST API, pattern matching, web interface, CLI clients, testing, documentation) are complete. Current work is tracked in [TODO.md](TODO.md).
 
 ## Contributing
 
@@ -726,45 +713,22 @@ Inspired by:
 
 ## Status
 
-**Current Status**: Phase 10 Complete - Expect Buffer Feature Implemented ✅
+**Current release**: 1.3.0 (tag `v1.3.0`), with unreleased macOS support and review fixes on `main`.
 
-**Completed Phases** (numbering matches the Development Roadmap above):
-- ✅ Phase 1-4: Core Infrastructure, HTTP Server, Unix Socket, Session Management
-- ✅ Phase 5: Terminal Emulation (VT100 parser, screen buffer)
-- ✅ Phase 6: REST API (all endpoints functional)
-- ✅ Phase 7: Pattern Matching (expect engine, timeout manager)
-- ✅ Phase 8: Web Interface (HTML/CSS/JS frontend)
-- ✅ Phase 9: CLI Clients (pshell-client HTTP client + pshellctl socket control)
-- ✅ Phase 10: Testing (unit + integration tests via `make test` / `make check`)
-- ✅ **Expect Buffer Feature**: Dedicated buffer with dual-write architecture and line position tracking
+**Build status**: `pshell`, `pshell-client`, `pshellctl` and `pshell-mcp` build on Linux and on macOS arm64. `make test` runs the unit tests; `make check` runs the integration suites. The attach, expect, UTF-8, send-escape and MCP suites are separate Python scripts under `tests/integration/`.
 
-**Recent Updates**:
-- ✅ Expect now runs asynchronously on a worker thread, so output produced while waiting is matched (previously the daemon's event loop stalled and the call timed out)
-- ✅ Fixed output logging / line-range API: per-file line counter is now maintained without rotation, and cumulative line counters reset per session
-- ✅ Fixed `pshellctl lines --tail` SIGPIPE (reconnects between daemon round-trips)
-- ✅ Added `pshell-mcp`, a Model Context Protocol server for AI agents that auto-starts the daemon (see [docs/MCP_SERVER.md](docs/MCP_SERVER.md))
-- ✅ Implemented dedicated expect buffer to prevent data loss
-- ✅ Added dual-write system (raw buffer + expect buffer)
-- ✅ Implemented line position tracking (relative to cursor)
-- ✅ Fixed pattern matching reliability
-- ✅ Added comprehensive documentation (EXPECT_BUFFER_IMPLEMENTATION.md, MAINTENANCE.md, TODO.md)
+**Working today**:
+- Multiple PTY sessions with a VT100/xterm screen, scrollback, alternate screen and UTF-8 grapheme clusters
+- Expect over a 256 KB sliding window, up to 16 concurrent waits per session
+- Interactive `pshellctl attach`/`detach` over the Unix socket
+- REST API, web interface, MCP server, output logging with rotation
+- Privilege separation and a configurable default shell
 
-**Remaining Work**:
-- ⏳ Phase 11: Documentation & Examples (final pass)
-- ⏳ Test coverage expansion (see [TODO.md](TODO.md) Testing section)
-- ⏳ Known Issues: See [TODO.md](TODO.md) for improvement roadmap
-
-**Build Status**: All binaries compile and run successfully ✅
-- `bin/pshell` - Main daemon (fully functional with expect buffer)
-- `bin/pshell-client` - HTTP CLI client (complete)
-- `bin/pshellctl` - Socket control utility (complete with line position display)
-- `bin/pshell-mcp` - MCP server for AI agents (complete; auto-starts the daemon)
-
-See **[PROGRESS.md](PROGRESS.md)** for detailed implementation status.
+**Changes**: see [CHANGELOG.md](CHANGELOG.md). **Open work**: see [TODO.md](TODO.md). **Historical progress**: see [PROGRESS.md](PROGRESS.md).
 
 ---
 
-**Version**: 1.1.0 (MCP server + async expect)  
-**Last Updated**: 2026-10-10
+**Version**: 1.3.0 (`git describe`: `v1.3.0-10-g97933b7`)
+**Last Updated**: 2026-12-20
 
 See [CHANGELOG.md](CHANGELOG.md) for release history and [VERSION](VERSION) for the current version.

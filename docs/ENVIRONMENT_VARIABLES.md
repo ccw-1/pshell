@@ -95,10 +95,22 @@ services:
       - /tmp/pshell.sock:/tmp/pshell.sock
 ```
 
+## pshell-mcp variables
+
+`pshell-mcp` reads these in addition to `PSHELL_SOCKET_PATH`:
+
+| Variable | Meaning | Default |
+|---|---|---|
+| `PSHELL_CONFIG` | Config file used when the MCP server starts the daemon | `/etc/pshell/pshell.conf`, then `../config/pshell.conf`, `config/pshell.conf`, `pshell.conf` |
+| `PSHELL_DAEMON_BIN` | Daemon binary to start | `pshell` next to `pshell-mcp`, then `/usr/local/bin`, `/usr/bin`, `/bin` |
+| `PSHELL_NO_AUTOSTART` | Set to `1` to require an already-running daemon | unset (auto-start enabled) |
+
+The command-line flags `-c`, `-b`, `-s` and `-n` take precedence over the
+environment variables. See [MCP_SERVER.md](MCP_SERVER.md).
+
 ## Future Environment Variables
 
-Planned for future releases:
+Planned, not implemented:
 
-- `PSHELL_CONFIG_PATH`: Override default config file location
-- `PSHELL_LOG_LEVEL`: Override log level without config file
-- `PSHELL_API_KEY`: Set API key for HTTP authentication
+- `PSHELL_LOG_LEVEL`: Override log level without editing the config file
+- `PSHELL_API_KEY`: Set the HTTP API key without editing the config file

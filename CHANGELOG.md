@@ -11,10 +11,16 @@ The current version is defined in [VERSION](VERSION), the single source of truth
 
 ### Added
 
+- macOS arm64 support: `pshell`, `pshell-client`, `pshellctl` and `pshell-mcp` build on Darwin, and `make test` and `make check` pass there. The Darwin fixes are below.
+
 - `pshellctl detach <session-id> [--id <n>]` (socket method `detach_session`) disconnects the terminals attached to a session from outside: the client sees EOF, prints `[detached by daemon]` and leaves attach mode, and the session keeps running. `Ctrl-]` remains the in-terminal way out, but a nested front end, a full-screen program that eats the key, or a terminal that is gone leaves no way to send it. `--id` detaches one terminal. The attach ids and the current count come from `pshellctl info` (and `get_session`, which now reports `attached` and `attach_ids`). The attach client now tells a daemon-side detach from the session ending by asking for the session state on a fresh connection after EOF. New MCP tool `pshell_detach` (`session_id`, optional `attach_id`). Test: `tests/integration/test_attach.py`, `tests/integration/test_mcp_server.py`.
 
 ### Fixed
 
+- Darwin build: `-D_DARWIN_C_SOURCE` is defined because `-D_POSIX_C_SOURCE=200809L` hides `cfmakeraw`, `setgroups` and other libc extensions; raw mode is opened without `cfmakeraw` where it is unavailable; `execvpe` is provided locally for non-glibc platforms; `<signal.h>` is included for `kill`/`SIGTERM`; and `.DEFAULT_GOAL := all` keeps a stale dependency rule from overriding plain `make`.
+- BSD regex engines: `\b`, `\<`, `\>`, `\s`, `\d` and `\w` expand to their POSIX class equivalents (`[[:<:]]`, `[[:>:]]`, `[[:space:]]`, `[0-9]`, `[[:alnum:]_]`). glibc keeps the original escapes. Patterns such as `\btest\b` and `[$#]\s*$` now match on macOS.
+- Accepted sockets clear `O_NONBLOCK` (`net_utils.h`, `accepted_socket_set_blocking()`). macOS and the BSDs inherit the flag from a non-blocking listener through `accept()`, which made the first read return `EAGAIN` and the client report `Connection reset by peer`. Linux does not inherit it.
+- On platforms without `MSG_DONTWAIT`, `expect_client_gone` polls with a zero timeout before peeking.
 - Session output logging no longer writes past its 8 KB buffer when a log write fails. The flush path drops buffered bytes on an unrecoverable error and retries `EINTR`, so a full or failing output device cannot corrupt the daemon heap. Test: `tests/integration/test_output_log.py` with `/dev/full`, under ASan/UBSan.
 - Rotated output logs keep a correct line-to-file map. Rotation ages existing entries along with their files, tracks each suffix explicitly, and increments the map count once. `read_lines_from_file()` uses `getline()`, so lines longer than 4096 bytes count as one line. Rotation parameters are validated (`1..32` files, positive line count). Test: `tests/integration/test_output_log.py`.
 - The HTTP server reads the complete request body declared by `Content-Length`, even when headers and body arrive in separate TCP reads. It rejects malformed lengths and unsupported transfer encodings before dispatch. Test: `tests/integration/test_http_regressions.py`.
@@ -23,6 +29,10 @@ The current version is defined in [VERSION](VERSION), the single source of truth
 - MCP auto-start creates its config with `mkstemp()` (mode `0600`) and gives the daemon private PID/log paths. It forces `[socket] enabled = true` so an HTTP-only user config cannot prevent MCP from connecting. Test: `tests/integration/test_mcp_config.py`.
 - `pshell-client` no longer leaks the temporary socket created before `getaddrinfo()`, and its request write loop handles partial writes and `EINTR`.
 - The Makefile now emits and includes header dependency files, so header changes rebuild all affected objects.
+
+### Documentation
+
+- Documentation now matches 1.3.0: the README status and feature list, the wiki status pages, `docs/ENVIRONMENT_VARIABLES.md` (the MCP variables), `docs/API_SCROLLBACK.md` (48 KB answer budget, no per-line truncation), `docs/MCP_SERVER.md` (grapheme clusters), `docs/MAINTENANCE.md` and `TODO.md`. `PROGRESS.md` and `IMPLEMENTATION_PLAN.md` are marked as historical records.
 
 ## [1.3.0] - 2026-11-17
 

@@ -1,5 +1,10 @@
 # pshell - Portable Programmable Shell with REST API
 
+> **Historical design document.** This is the original implementation plan. The
+> plan is complete; current behavior is described in [README.md](README.md),
+> [docs/GUIDE.md](docs/GUIDE.md) and the [wiki](wiki/index.md). Open work is in
+> [TODO.md](TODO.md).
+
 ## Project Overview
 
 **pshell** is a lightweight, portable C-based programmable shell daemon with virtual terminal capabilities, inspired by expect/tcl but designed for modern REST API-based automation. Built on POSIX standards for maximum portability.

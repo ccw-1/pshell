@@ -261,7 +261,7 @@ pshell is built on a modular, layered architecture designed for portability and 
 - All event-loop I/O is non-blocking
 - Each expect operation runs on a **detached worker thread** so the event loop
   keeps processing output while the client waits for a pattern
-- Per-session **pthread mutex** protects the session's expect buffer and state
+- Per-session **pthread mutex** protects the session's expect window and state
   shared between the worker thread and the event loop
 
 **Advantages**:
@@ -271,7 +271,7 @@ pshell is built on a modular, layered architecture designed for portability and 
 - More portable
 
 **Trade-offs**:
-- Expect worker threads poll the expect buffer at short intervals (~10ms)
+- Expect worker threads poll the expect window at short intervals (~10ms)
 - Shared session state must be guarded by the per-session mutex
 - Still limited to a single event-loop CPU core for I/O handling
 - Sufficient for typical workloads (50+ sessions)
@@ -318,6 +318,7 @@ socket_path = /tmp/pshell.sock
 
 [sessions]
 max_sessions = 50
+max_attach = 16
 default_shell = /bin/bash
 ```
 
@@ -345,15 +346,12 @@ default_shell = /bin/bash
 
 **Tested Platforms**:
 - ✅ Linux (x86_64)
-- ⏳ macOS
-- ⏳ FreeBSD
-- ⏳ Solaris
-- ⏳ AIX
-- ⏳ z/OS
+- ✅ macOS (arm64)
+- ⏳ FreeBSD, Solaris, AIX, z/OS (same POSIX sources, untested)
 
 ## Implementation Status
 
-All phases through 10 are **COMPLETE**:
+The original phase plan is complete:
 
 - ✅ **Phase 1**: Core Infrastructure (PTY, process spawning, I/O multiplexing, configuration, logging, utilities)
 - ✅ **Phase 2**: HTTP Server (request parsing, response building, static files, authentication)
@@ -363,9 +361,10 @@ All phases through 10 are **COMPLETE**:
 - ✅ **Phase 6**: REST API (send, output, screen, resize, expect)
 - ✅ **Phase 7**: Pattern Matching (regex matcher, expect engine)
 - ✅ **Phase 8**: Web Interface
-- ✅ **Phase 9**: CLI Clients (pshell-client + pshellctl, pshell-mcp)
+- ✅ **Phase 9**: CLI Clients (pshell-client, pshellctl, pshell-mcp)
 - ✅ **Phase 10**: Testing (unit + integration tests via `make test` / `make check`)
+- ✅ **Phase 11**: Documentation (User's Guide, MCP and maintenance docs, wiki)
 
-⏳ Remaining: **Phase 11** (Documentation & Examples) and the improvement roadmap in [TODO.md](../TODO.md).
-
-See [PROGRESS.md](../PROGRESS.md) for detailed status.
+Open work is tracked in [TODO.md](../TODO.md); changes since 1.3.0 are in
+[CHANGELOG.md](../CHANGELOG.md). [PROGRESS.md](../PROGRESS.md) is a historical
+record.

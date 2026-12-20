@@ -1,17 +1,19 @@
 # pshell TODO List
 
-## Expect Buffer Feature - Completed ✅
+## Expect Rework - Completed ✅
 
-- [x] Implement dedicated expect buffer architecture
-- [x] Add dual-write system (raw buffer + expect buffer)
-- [x] Implement buffer seeding from screen content
-- [x] Integrate with expect engine (activate/deactivate)
-- [x] Add line position tracking
-- [x] Implement socket protocol handler
-- [x] Fix pshellctl client JSON parsing
-- [x] Test pattern matching functionality
-- [x] Document implementation
-- [x] Create maintenance guide
+The original single expect buffer (dual-write raw/expect buffers and line/offset
+snapshots) was replaced in 1.3.0 by a per-session sliding window. See
+"Several expects at once" in [docs/GUIDE.md](docs/GUIDE.md) and the
+`[1.3.0]` entry in [CHANGELOG.md](CHANGELOG.md).
+
+- [x] Implement the sliding output window (`SESSION_EXPECT_WINDOW`, 256 KB)
+- [x] Give every expect its own read position (`session_expect_attach/detach/read`)
+- [x] Allow up to 16 concurrent expects per session (`SESSION_MAX_EXPECTS`)
+- [x] Seed the window from the screen text
+- [x] Free the window with the last expect
+- [x] Add socket, REST and MCP coverage (`tests/integration/test_expect.py`)
+- [x] Mark EXPECT_BUFFER_IMPLEMENTATION.md as superseded
 
 ## Code Review Findings - 2026-10-13
 
@@ -161,9 +163,9 @@
 
 - [ ] **Pattern Matching Performance**
   - Current: Linear search O(n*m)
-  - Issue: Slow for large buffers (64KB)
+  - Issue: Slow for large windows (256 KB)
   - Solution: Implement Boyer-Moore or incremental matching
-  - Impact: Low - only affects large buffer searches
+  - Impact: Low - only affects large window searches
 
 - [ ] **Timeout Precision**
   - Current: 10ms polling with usleep()
@@ -220,18 +222,21 @@
 
 ## Documentation
 
-- [x] EXPECT_BUFFER_IMPLEMENTATION.md - Technical details
-- [x] MAINTENANCE.md - Maintenance guide
+- [x] [docs/GUIDE.md](docs/GUIDE.md) - User's Guide (PDF via `make -C docs`)
+- [x] [docs/MCP_SERVER.md](docs/MCP_SERVER.md) - MCP server reference
+- [x] [docs/MAINTENANCE.md](docs/MAINTENANCE.md) - Maintenance guide
+- [x] [EXPECT_BUFFER_IMPLEMENTATION.md](EXPECT_BUFFER_IMPLEMENTATION.md) - Historical notes, marked superseded
 - [x] TODO.md - This file
-- [ ] API_REFERENCE.md - Complete API documentation
-- [ ] EXAMPLES.md - Usage examples and patterns
-- [ ] TROUBLESHOOTING.md - Common issues and solutions
+- [ ] API_REFERENCE.md - Complete API documentation (the Guide and docs/ cover most of it)
+- [ ] EXAMPLES.md - More end-to-end examples
+- [ ] TROUBLESHOOTING.md - Common issues and solutions (currently in the Guide and MAINTENANCE)
 
 ## Testing
 
 - [x] Basic pattern matching
-- [x] Line position tracking
+- [x] Line position reporting
 - [x] Historical pattern matching
+- [x] Concurrent expects on one session
 - [ ] Timeout behavior
 - [ ] Buffer overflow handling
 - [ ] Multiple sessions
@@ -247,12 +252,11 @@
 - [x] Static analysis (cppcheck is not installed; `gcc -fanalyzer` and `clang-tidy -checks=clang-analyzer-*` triaged, real findings fixed)
 - [ ] Code coverage analysis
 - [ ] Performance profiling
-- [ ] Release packaging
-- [ ] Installation script
+- [x] Release packaging (`VERSION`, `scripts/release.sh`, `make check-version`)
+- [x] Installation (`make install`)
 
 ## Notes
 
-- Expect buffer implementation completed 2026-08-02
-- All core functionality working and tested
-- Focus next on test suite and documentation
-- Consider performance improvements for v2.0
+- The original expect buffer implementation was completed on 2026-08-02 and replaced by the sliding window in 1.3.0
+- All core functionality works and is tested on Linux and macOS
+- Next focus: test coverage and the remaining items above

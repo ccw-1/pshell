@@ -32,7 +32,7 @@ This guide covers the operational aspects of maintaining a pshell installation, 
 ```
 pshell daemon
 ├── HTTP Server (port 8080)
-├── Session Manager (max 50 sessions)
+├── Session Manager (max_sessions, default 50; shipped config uses 100)
 ├── PTY Manager (POSIX pseudo-terminals)
 ├── Terminal Emulator (VT100/xterm)
 └── Pattern Matcher (POSIX regex)
@@ -829,6 +829,7 @@ make
 
 # 4. Run tests
 make test
+make check
 
 # 5. Install
 sudo make install
@@ -951,5 +952,5 @@ Include the following information:
 
 ---
 
-**Last Updated**: 2026-10-13
-**Version**: 1.1.0
+**Last Updated**: 2026-12-20
+**Version**: 1.3.0

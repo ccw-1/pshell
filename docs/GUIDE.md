@@ -25,8 +25,9 @@ person would see right now), a **scrollback** (what has scrolled off) and an
 optional **output log** (everything, as raw bytes), so you can ask "what is
 on the screen?" instead of parsing escape sequences yourself.
 
-It is written in portable C99 with no libraries beyond POSIX. It builds on
-Linux, macOS, the BSDs, Solaris, AIX and z/OS.
+It is written in portable C99 with no libraries beyond POSIX. It is built and
+tested on Linux and macOS; the BSDs, Solaris, AIX and z/OS use the same sources
+but are not tested here.
 
 ## The programs
 
@@ -80,7 +81,8 @@ make
 
 This produces `bin/pshell`, `bin/pshellctl`, `bin/pshell-client` and
 `bin/pshell-mcp`. `make mcp` builds only the MCP server, `make test` runs
-the unit tests and `make clean` removes the build output.
+the unit tests, `make check` runs the integration suites on private sockets
+and ports, and `make clean` removes the build output.
 
 ## Install
 
