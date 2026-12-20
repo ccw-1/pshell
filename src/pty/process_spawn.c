@@ -12,8 +12,56 @@
 #include <grp.h>
 #include <stdio.h>
 
+/* glibc provides execvpe under _GNU_SOURCE. macOS and the BSDs do not, so
+ * carry a small stand-in there. It runs in the child after fork(), so it
+ * avoids malloc and keeps the candidate path on the stack. */
+#if defined(__linux__)
 #ifndef _GNU_SOURCE
 extern int execvpe(const char *file, char *const argv[], char *const envp[]);
+#endif
+#else
+static int execvpe(const char *file, char *const argv[], char *const envp[]) {
+    if (!file || !*file) {
+        errno = ENOENT;
+        return -1;
+    }
+
+    if (strchr(file, '/')) {
+        return execve(file, argv, envp);
+    }
+
+    const char *path = getenv("PATH");
+    if (!path) path = "/usr/local/bin:/usr/bin:/bin";
+
+    char candidate[4096];
+    size_t flen = strlen(file);
+    const char *entry = path;
+
+    for (;;) {
+        const char *sep = strchr(entry, ':');
+        size_t dlen = sep ? (size_t)(sep - entry) : strlen(entry);
+
+        if (dlen + flen + 2 <= sizeof(candidate)) {
+            if (dlen == 0) {
+                /* Empty PATH entry means the current directory */
+                memcpy(candidate, file, flen + 1);
+            } else {
+                memcpy(candidate, entry, dlen);
+                candidate[dlen] = '/';
+                memcpy(candidate + dlen + 1, file, flen + 1);
+            }
+            execve(candidate, argv, envp);
+            if (errno != ENOENT && errno != ENOTDIR) {
+                return -1;
+            }
+        }
+
+        if (!sep) break;
+        entry = sep + 1;
+    }
+
+    return -1;
+}
 #endif
 
 extern char **environ;
