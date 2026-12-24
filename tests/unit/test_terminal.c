@@ -454,6 +454,59 @@ void test_screen_buffer_resize_scrollback(void) {
     screen_buffer_destroy(screen);
     PASS();
 }
+/* Multi-line scroll (CSI n S) must save every line that leaves the screen,
+ * not just the first one. */
+void test_scroll_up_multiline_scrollback(void) {
+    TEST("scroll_up_multiline_scrollback");
+    screen_buffer_t *screen = screen_buffer_create(3, 10, 10);
+    if (!screen) { FAIL("Failed to create screen buffer"); }
+    vt100_parser_t parser;
+    vt100_parser_init(&parser);
+
+    feed_text(screen, &parser, "A\r\nB\r\nC");
+    feed_text(screen, &parser, "\x1b[2S");
+
+    if (screen->scrollback_used != 2 ||
+        !scrollback_line_starts(screen, 0, "A") ||
+        !scrollback_line_starts(screen, 1, "B")) {
+        screen_buffer_destroy(screen);
+        FAIL("CSI 2 S did not save both scrolled lines");
+    }
+    if (!screen_buffer_get_cell(screen, 0, 0) || screen_buffer_get_cell(screen, 0, 0)->ch != 'C') {
+        screen_buffer_destroy(screen);
+        FAIL("Screen content wrong after CSI 2 S");
+    }
+    screen_buffer_destroy(screen);
+    PASS();
+}
+
+/* Narrowing the screen must not leave half of a double-width character */
+void test_resize_wide_boundary(void) {
+    TEST("resize_wide_boundary");
+    screen_buffer_t *screen = screen_buffer_create(2, 6, 0);
+    if (!screen) { FAIL("Failed to create screen buffer"); }
+    vt100_parser_t parser;
+    vt100_parser_init(&parser);
+
+    /* col0 A, col1 B, col2/3 wide U+4E2D, col4 C */
+    feed_text(screen, &parser, "AB\xe4\xb8\xad" "C");
+    if (screen->cells[2].ch != 0x4E2D || screen->cells[3].ch != CELL_CONTINUATION) {
+        screen_buffer_destroy(screen);
+        FAIL("setup did not place wide char as expected");
+    }
+    if (screen_buffer_resize(screen, 2, 3) != 0) {
+        screen_buffer_destroy(screen);
+        FAIL("Resize failed");
+    }
+    if (screen->cells[0].ch != 'A' || screen->cells[1].ch != 'B' ||
+        screen->cells[2].ch != ' ') {
+        screen_buffer_destroy(screen);
+        FAIL("Cut wide character left an orphaned lead cell");
+    }
+    screen_buffer_destroy(screen);
+    PASS();
+}
+
 /* ---- UTF-8 ---- */
 
 /* Print `text` on a fresh screen and compare row 0 with `expect_line` */
@@ -1062,6 +1115,8 @@ int main(void) {
     test_screen_buffer_erase();
     test_screen_buffer_process_sequence();
     test_screen_buffer_resize_scrollback();
+    test_scroll_up_multiline_scrollback();
+    test_resize_wide_boundary();
     /* UTF-8 */
     test_utf8_decode();
     test_utf8_cursor_and_width();

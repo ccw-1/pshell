@@ -1,5 +1,6 @@
 #include "pshell/http_client.h"
 #include "pshell/json_simple.h"
+#include "pshell/string_utils.h"
 #include "pshell/version.h"
 #include <stdio.h>
 #include <stdlib.h>
@@ -23,6 +24,14 @@ static int safe_atoi(const char *str, int *out) {
     }
     *out = (int)val;
     return 1;
+}
+
+/* Return a malloc'd JSON-escaped copy of s, or NULL on allocation failure */
+static char *json_escape_dup(const char *s) {
+    size_t cap = strlen(s) * 6 + 1;
+    char *out = malloc(cap);
+    if (out) str_json_escape(out, cap, s);
+    return out;
 }
 
 /* Global options */
@@ -104,16 +113,23 @@ static int cmd_create(int argc, char **argv) {
         }
     }
 
-    /* Build JSON request with dynamic buffer to avoid truncation */
-    size_t body_size = 256 + (command ? strlen(command) : 0);
+    /* Build JSON request with the command escaped */
+    char *esc_command = json_escape_dup(command ? command : "");
+    if (!esc_command) {
+        fprintf(stderr, "Failed to allocate request body\n");
+        return 1;
+    }
+    size_t body_size = 256 + strlen(esc_command);
     char *body = malloc(body_size);
     if (!body) {
         fprintf(stderr, "Failed to allocate request body\n");
+        free(esc_command);
         return 1;
     }
     int n = snprintf(body, body_size,
                      "{\"command\":\"%s\",\"rows\":%d,\"cols\":%d}",
-                     command, rows, cols);
+                     esc_command, rows, cols);
+    free(esc_command);
     if (n < 0 || (size_t)n >= body_size) {
         fprintf(stderr, "Failed to build request body\n");
         free(body);
@@ -211,10 +227,23 @@ static int cmd_send(int argc, char **argv) {
     char path[256];
     snprintf(path, sizeof(path), "/api/sessions/%s/send", session_id);
 
-    char body[4096];
-    snprintf(body, sizeof(body), "{\"text\":\"%s\"}", text);
+    char *esc_text = json_escape_dup(text);
+    if (!esc_text) {
+        fprintf(stderr, "Failed to allocate request body\n");
+        return 1;
+    }
+    size_t body_size = strlen(esc_text) + 32;
+    char *body = malloc(body_size);
+    if (!body) {
+        fprintf(stderr, "Failed to allocate request body\n");
+        free(esc_text);
+        return 1;
+    }
+    snprintf(body, body_size, "{\"text\":\"%s\"}", esc_text);
+    free(esc_text);
 
     http_response_t *resp = http_client_post(g_host, g_port, path, body, g_api_key);
+    free(body);
     if (!resp) {
         fprintf(stderr, "Failed to send input\n");
         return 1;
@@ -407,12 +436,25 @@ static int cmd_expect(int argc, char **argv) {
     char path[256];
     snprintf(path, sizeof(path), "/api/sessions/%s/expect", session_id);
 
-    char body[4096];
-    snprintf(body, sizeof(body),
+    char *esc_pattern = json_escape_dup(pattern);
+    if (!esc_pattern) {
+        fprintf(stderr, "Failed to allocate request body\n");
+        return 1;
+    }
+    size_t body_size = strlen(esc_pattern) + 96;
+    char *body = malloc(body_size);
+    if (!body) {
+        fprintf(stderr, "Failed to allocate request body\n");
+        free(esc_pattern);
+        return 1;
+    }
+    snprintf(body, body_size,
              "{\"pattern\":\"%s\",\"timeout\":%d,\"case_sensitive\":%s}",
-             pattern, timeout, case_sensitive ? "true" : "false");
+             esc_pattern, timeout, case_sensitive ? "true" : "false");
+    free(esc_pattern);
 
     http_response_t *resp = http_client_post(g_host, g_port, path, body, g_api_key);
+    free(body);
     if (!resp) {
         fprintf(stderr, "Failed to expect pattern\n");
         return 1;

@@ -15,6 +15,7 @@ import time
 
 ROOT = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", ".."))
 PSHELL = os.path.join(ROOT, "bin", "pshell")
+CLIENT = os.path.join(ROOT, "bin", "pshell-client")
 
 failures = []
 
@@ -141,6 +142,37 @@ max_sessions = 10
                   parsed.get("matched_text") == "A\nB", repr(parsed))
         except Exception as exc:
             check("expect response is valid JSON", False, "%s: %r" % (exc, body))
+
+        # pshell-client CLI must JSON-escape commands and text (quotes, newlines)
+        r = subprocess.run([CLIENT, "--port", str(port), "create", "--command",
+                            'bash --norc --noprofile -c "echo CLIQQ$((1+1)); exec bash --norc --noprofile"'],
+                           capture_output=True, text=True, timeout=10)
+        sid2 = r.stdout.strip()
+        check("pshell-client create with quoted command",
+              r.returncode == 0 and len(sid2) == 36, r.stdout + r.stderr)
+        if sid2:
+            time.sleep(0.6)  # REST expect is synchronous: output must be read first
+            status, body = request(port, "POST", f"/api/sessions/{sid2}/expect",
+                                   {"pattern": "CLIQQ2", "timeout": 4000})
+            try:
+                parsed = json.loads(body)
+            except Exception:
+                parsed = {}
+            check("pshell-client quoted create ran", parsed.get("status") == "matched", repr(body))
+            r = subprocess.run([CLIENT, "--port", str(port), "send", sid2,
+                                'echo "CLITXT$((2+2))"\n'],
+                               capture_output=True, text=True, timeout=10)
+            check("pshell-client send with quotes accepted", r.returncode == 0,
+                  r.stdout + r.stderr)
+            time.sleep(0.6)
+            status, body = request(port, "POST", f"/api/sessions/{sid2}/expect",
+                                   {"pattern": "CLITXT4", "timeout": 4000})
+            try:
+                parsed = json.loads(body)
+            except Exception:
+                parsed = {}
+            check("pshell-client quoted send ran", parsed.get("status") == "matched", repr(body))
+            request(port, "DELETE", f"/api/sessions/{sid2}")
 
         request(port, "DELETE", f"/api/sessions/{sid}")
         sid = None

@@ -23,7 +23,9 @@ char* str_ltrim(char *str) {
 char* str_rtrim(char *str) {
     if (!str) return NULL;
     
-    char *end = str + strlen(str) - 1;
+    size_t len = strlen(str);
+    if (len == 0) return str;
+    char *end = str + len - 1;
     while (end > str && isspace((unsigned char)*end)) {
         end--;
     }
@@ -136,14 +138,22 @@ int str_casecmp(const char *s1, const char *s2) {
 }
 
 int str_ncasecmp(const char *s1, const char *s2, size_t n) {
-    if (!s1 || !s2 || n == 0) return s1 ? 1 : (s2 ? -1 : 0);
-    
-    for (size_t i = 0; i < n && *s1 && *s2; i++, s1++, s2++) {
+    if (!s1 && !s2) return 0;
+    if (!s1) return 1;
+    if (!s2) return -1;
+    if (n == 0) return 0;
+
+    size_t i = 0;
+    for (; i < n && *s1 && *s2; i++, s1++, s2++) {
         int c1 = tolower((unsigned char)*s1);
         int c2 = tolower((unsigned char)*s2);
         if (c1 != c2) return c1 - c2;
     }
-    return 0;
+    if (i == n) return 0;
+    /* One string ended before n: compare the terminating NUL against the
+     * other side's next character (unlike strncmp, do not treat a prefix as
+     * equal). */
+    return tolower((unsigned char)*s1) - tolower((unsigned char)*s2);
 }
 
 char* str_dup(const char *str) {

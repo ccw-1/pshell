@@ -123,15 +123,81 @@ max_sessions = 10
         check("16 concurrent expects accepted and matched", len(matched) == 16, str(results))
         check("expects beyond the limit refused", len(refused) == 2, str(results))
 
-        # 5. Daemon still healthy, session can be destroyed once no expect is left
+        # 5. Long patterns (more than the old fixed 512-byte job buffer) must not
+        #    be silently truncated to a matching prefix.
+        zeros600 = "0" * 600
+        p_bad = start_ctl(sock, "expect-incoming", sid, "P" + zeros600 + "Q", "2500")
+        time.sleep(0.4)
+        ctl(sock, "send", sid, "echo P$(printf '%0600d' 0)Z\\n")
+        rc, out = finish(p_bad)
+        check("long pattern is not truncated to a matching prefix",
+              rc == 1 and "No match" in out, out)
+
+        p_ok = start_ctl(sock, "expect-incoming", sid, "P" + zeros600 + "Z", "5000")
+        time.sleep(0.4)
+        ctl(sock, "send", sid, "echo P$(printf '%0600d' 0)Z\\n")
+        rc, out = finish(p_ok)
+        check("long pattern (600+ bytes) matches", rc == 0 and "Matched" in out, out)
+
+        # 6. Matched text much larger than the old 4 KB response buffer must
+        #    still produce a valid JSON response.
+        p_big = start_ctl(sock, "expect-incoming", sid, "M[0-9]+Z", "5000")
+        time.sleep(0.4)
+        ctl(sock, "send", sid, "echo M$(printf '%05000d' 0)Z\\n")
+        rc, out = finish(p_big)
+        check("large matched text returns valid JSON", rc == 0 and "Matched" in out, out)
+
+        # 7. Reading output while an expect is active consumes the raw buffer
+        #    (it used to return the expect window non-destructively every time).
+        rc, out = ctl(sock, "create", "--command", "bash --norc --noprofile")
+        sid_out = out.strip().splitlines()[-1] if rc == 0 else ""
+        check("fresh session for output-during-expect", rc == 0 and len(sid_out) >= 32, out)
+        if sid_out:
+            time.sleep(0.5)
+            p_wait = start_ctl(sock, "expect-incoming", sid_out, "RELEASEMARK", "6000")
+            time.sleep(0.4)
+            ctl(sock, "send", sid_out, "echo DURINGEXPECT42\\n")
+            time.sleep(0.5)
+            rc1, out1 = ctl(sock, "output", sid_out)
+            rc2, out2 = ctl(sock, "output", sid_out)
+            check("output during expect returns new output",
+                  rc1 == 0 and "DURINGEXPECT42" in out1, out1)
+            check("output during expect is consumed",
+                  rc2 == 0 and "DURINGEXPECT42" not in out2, out2)
+            ctl(sock, "send", sid_out, "echo RELEASEMARK\\n")
+            rc, out = finish(p_wait)
+            check("expect active across output reads still matches", rc == 0, out)
+            ctl(sock, "destroy", sid_out)
+
+        # 8. Daemon still healthy, session can be destroyed once no expect is left
         rc, out = ctl(sock, "destroy", sid)
         check("destroy after the expects finished", rc == 0, out)
+
+        # 9. Shutting the daemon down with an expect worker active must be clean
+        #    (no use-after-free when the manager frees the session).
+        rc, out = ctl(sock, "create", "--command", "bash --norc --noprofile")
+        sid2 = out.strip().splitlines()[-1] if rc == 0 else ""
+        check("session created for shutdown test", rc == 0 and len(sid2) >= 32, out)
+        if sid2:
+            p_shut = start_ctl(sock, "expect-incoming", sid2, "NEVERMATCH", "20000")
+            time.sleep(0.5)
+            daemon.terminate()
+            try:
+                daemon.wait(timeout=10)
+            except subprocess.TimeoutExpired:
+                daemon.kill()
+                daemon.wait()
+            check("daemon shuts down cleanly with an expect active",
+                  daemon.returncode == 0, str(daemon.returncode))
+            finish(p_shut, timeout=10)
     finally:
-        daemon.terminate()
+        if daemon.poll() is None:
+            daemon.terminate()
         try:
             daemon.wait(timeout=10)
         except subprocess.TimeoutExpired:
             daemon.kill()
+            daemon.wait()
 
 
 if __name__ == "__main__":

@@ -42,4 +42,14 @@ int socket_client_send_request(socket_client_t *client,
                                char *response,
                                size_t response_size);
 
+/*
+ * Send request and receive a malloc'd response of any size
+ *
+ * On success stores the NUL-terminated JSON response in *response (caller
+ * frees it) and returns its length. Returns -1 on error.
+ */
+int socket_client_send_request_alloc(socket_client_t *client,
+                                     const char *request,
+                                     char **response);
+
 #endif /* PSHELL_SOCKET_CLIENT_H */

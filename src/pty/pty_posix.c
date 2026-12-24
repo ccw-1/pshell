@@ -6,6 +6,7 @@
 #include <fcntl.h>
 #include <sys/ioctl.h>
 #include <sys/select.h>
+#include <poll.h>
 #include <errno.h>
 
 #ifdef __APPLE__
@@ -225,16 +226,25 @@ ssize_t pty_read(pty_t *pty, void *buf, size_t size) {
 ssize_t pty_write(pty_t *pty, const void *buf, size_t size) {
     if (!pty || pty->master_fd < 0 || !buf) return -1;
 
-    /* Handle partial writes */
+    /* Handle partial writes. The master fd is non-blocking, so a large send
+     * can hit EAGAIN while the child is still draining the PTY input queue:
+     * wait briefly for POLLOUT instead of failing the whole send. */
     size_t total = 0;
     const char *p = (const char *)buf;
+    int stalls = 0;
     while (total < size) {
         ssize_t n = write(pty->master_fd, p + total, size - total);
         if (n < 0) {
             if (errno == EINTR) continue;
+            if ((errno == EAGAIN || errno == EWOULDBLOCK) && stalls++ < 20) {
+                struct pollfd pfd = { .fd = pty->master_fd, .events = POLLOUT };
+                poll(&pfd, 1, 50);
+                continue;
+            }
             log_error("PTY write error: %s", strerror(errno));
             return -1;
         }
+        stalls = 0;
         total += (size_t)n;
     }
 

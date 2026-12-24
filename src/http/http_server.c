@@ -17,6 +17,7 @@
 #include <ctype.h>
 #include <sys/time.h>
 #include <sys/stat.h>
+#include <stdarg.h>
 
 #define MAX_ROUTES 64
 #define MAX_HEADERS 32
@@ -192,51 +193,77 @@ static void free_request(http_request_t *req) {
     free(req);
 }
 
+/* Helper: Write all of data to a blocking fd, retrying on EINTR/partial writes */
+static bool http_write_all(int fd, const char *data, size_t len) {
+    size_t total = 0;
+    while (total < len) {
+        ssize_t n = write(fd, data + total, len - total);
+        if (n < 0) {
+            if (errno == EINTR) continue;
+            return false;
+        }
+        if (n == 0) return false;
+        total += (size_t)n;
+    }
+    return true;
+}
+
+/* Helper: Append formatted text to a growable heap buffer */
+static bool resp_appendf(char **buf, size_t *cap, size_t *len, const char *fmt, ...) {
+    va_list ap;
+    va_start(ap, fmt);
+    int needed = vsnprintf(NULL, 0, fmt, ap);
+    va_end(ap);
+    if (needed < 0) return false;
+
+    if (*len + (size_t)needed + 1 > *cap) {
+        size_t new_cap = *cap ? *cap : 1024;
+        while (new_cap < *len + (size_t)needed + 1) {
+            if (new_cap > SIZE_MAX / 2) return false;
+            new_cap *= 2;
+        }
+        char *grown = realloc(*buf, new_cap);
+        if (!grown) return false;
+        *buf = grown;
+        *cap = new_cap;
+    }
+
+    va_start(ap, fmt);
+    vsnprintf(*buf + *len, *cap - *len, fmt, ap);
+    va_end(ap);
+    *len += (size_t)needed;
+    return true;
+}
+
 /* Helper: Send response */
 static void send_response(http_response_t *resp) {
     if (resp->client_fd < 0) return;
-    
-    char buffer[BUFFER_SIZE];
-    int len = 0;
-    
-    /* Status line */
-    len += snprintf(buffer + len, sizeof(buffer) - len,
-                   "HTTP/1.1 %d %s\r\n",
-                   resp->status, http_status_message(resp->status));
-    
-    /* Headers */
-    for (int i = 0; i < resp->header_count; i++) {
-        len += snprintf(buffer + len, sizeof(buffer) - len,
-                       "%s: %s\r\n",
-                       resp->headers[i * 2],
-                       resp->headers[i * 2 + 1]);
+
+    char *header = NULL;
+    size_t cap = 0, len = 0;
+    bool ok = true;
+
+    ok = ok && resp_appendf(&header, &cap, &len,
+                            "HTTP/1.1 %d %s\r\n",
+                            resp->status, http_status_message(resp->status));
+    for (int i = 0; ok && i < resp->header_count; i++) {
+        ok = resp_appendf(&header, &cap, &len, "%s: %s\r\n",
+                          resp->headers[i * 2], resp->headers[i * 2 + 1]);
     }
-    
-    /* Connection: close (we don't support keep-alive) */
-    len += snprintf(buffer + len, sizeof(buffer) - len,
-                   "Connection: close\r\n");
-    
-    /* Content-Length if body present */
+    ok = ok && resp_appendf(&header, &cap, &len, "Connection: close\r\n");
     if (resp->body && resp->body_size > 0) {
-        len += snprintf(buffer + len, sizeof(buffer) - len,
-                       "Content-Length: %zu\r\n", resp->body_size);
+        ok = ok && resp_appendf(&header, &cap, &len,
+                                "Content-Length: %zu\r\n", resp->body_size);
     }
-    
-    /* End of headers */
-    len += snprintf(buffer + len, sizeof(buffer) - len, "\r\n");
-    
-    /* Send headers */
-    ssize_t written = write(resp->client_fd, buffer, len);
-    (void)written;  /* Suppress warning */
-    
-    /* Send body */
-    if (resp->body && resp->body_size > 0) {
-        written = write(resp->client_fd, resp->body, resp->body_size);
-        (void)written;  /* Suppress warning */
+    ok = ok && resp_appendf(&header, &cap, &len, "\r\n");
+
+    if (ok) {
+        ok = http_write_all(resp->client_fd, header, len);
     }
-    
-    /* Flush socket - ensure all data is sent */
-    fsync(resp->client_fd);
+    if (ok && resp->body && resp->body_size > 0) {
+        http_write_all(resp->client_fd, resp->body, resp->body_size);
+    }
+    free(header);
 }
 
 /* Helper: Free response */
@@ -291,26 +318,19 @@ void http_server_destroy(http_server_t *server) {
 bool http_server_start(http_server_t *server) {
     if (!server) return false;
     
-    fprintf(stderr, "DEBUG: http_server_start: creating socket\n");
-    fflush(stderr);
     
     /* Create socket */
     server->listen_fd = socket(AF_INET, SOCK_STREAM, 0);
     if (server->listen_fd < 0) {
-        fprintf(stderr, "DEBUG: socket() failed: %s\n", strerror(errno));
-        fflush(stderr);
+        log_error("socket() failed: %s", strerror(errno));
         return false;
     }
     
-    fprintf(stderr, "DEBUG: socket created: fd=%d\n", server->listen_fd);
-    fflush(stderr);
     
     /* Set socket options */
     int opt = 1;
     setsockopt(server->listen_fd, SOL_SOCKET, SO_REUSEADDR, &opt, sizeof(opt));
     
-    fprintf(stderr, "DEBUG: socket options set, about to bind\n");
-    fflush(stderr);
     
     /* Bind */
     struct sockaddr_in addr;
@@ -320,40 +340,32 @@ bool http_server_start(http_server_t *server) {
     inet_pton(AF_INET, server->bind_addr, &addr.sin_addr);
     
     if (bind(server->listen_fd, (struct sockaddr*)&addr, sizeof(addr)) < 0) {
-        fprintf(stderr, "DEBUG: bind() failed: %s\n", strerror(errno));
-        fflush(stderr);
+        log_error("bind(%s:%d) failed: %s", server->bind_addr, server->port,
+                  strerror(errno));
         close(server->listen_fd);
         server->listen_fd = -1;
         return false;
     }
     
-    fprintf(stderr, "DEBUG: bind successful, about to listen\n");
-    fflush(stderr);
     
     /* Listen */
     if (listen(server->listen_fd, 10) < 0) {
-        fprintf(stderr, "DEBUG: listen() failed: %s\n", strerror(errno));
-        fflush(stderr);
+        log_error("listen(%s:%d) failed: %s", server->bind_addr, server->port,
+                  strerror(errno));
         close(server->listen_fd);
         server->listen_fd = -1;
         return false;
     }
     
-    fprintf(stderr, "DEBUG: listen successful, setting non-blocking\n");
-    fflush(stderr);
     
     /* Set non-blocking */
     int flags = fcntl(server->listen_fd, F_GETFL, 0);
     fcntl(server->listen_fd, F_SETFL, flags | O_NONBLOCK);
     
-    fprintf(stderr, "DEBUG: non-blocking set, about to log_info\n");
-    fflush(stderr);
     
     server->running = true;
     log_info("HTTP server listening on %s:%d", server->bind_addr, server->port);
     
-    fprintf(stderr, "DEBUG: http_server_start completed successfully\n");
-    fflush(stderr);
     
     return true;
 }
@@ -388,9 +400,7 @@ bool http_server_register_route(http_server_t *server, http_method_t method,
     server->routes[server->route_count].active = true;
     server->route_count++;
     
-    fprintf(stderr, "DEBUG: Registered route: %s %s\n",
-              http_method_to_string(method), path);
-    fflush(stderr);
+    log_debug("Registered route: %s %s", http_method_to_string(method), path);
     
     return true;
 }
@@ -742,10 +752,12 @@ void http_response_send_json(http_response_t *resp, http_status_t status, const 
 void http_response_send_error(http_response_t *resp, http_status_t status, const char *message) {
     if (!resp) return;
     
-    char json[512];
+    char escaped[512];
+    str_json_escape(escaped, sizeof(escaped), message ? message : "Error");
+    char json[640];
     snprintf(json, sizeof(json),
              "{\"error\":\"%s\",\"status\":%d}",
-             message ? message : "Error", status);
+             escaped, status);
     
     http_response_send_json(resp, status, json);
 }
@@ -759,24 +771,30 @@ bool http_response_send_file(http_response_t *resp, const char *file_path) {
         return false;
     }
     
-    fseek(fp, 0, SEEK_END);
+    if (fseek(fp, 0, SEEK_END) != 0) {
+        fclose(fp);
+        http_response_send_error(resp, HTTP_STATUS_INTERNAL_ERROR, "File error");
+        return false;
+    }
     long size = ftell(fp);
-    fseek(fp, 0, SEEK_SET);
+    if (size < 0) {
+        fclose(fp);
+        http_response_send_error(resp, HTTP_STATUS_INTERNAL_ERROR, "File error");
+        return false;
+    }
+    rewind(fp);
     
-    char *data = malloc(size);
+    char *data = malloc(size > 0 ? (size_t)size : 1);
     if (!data) {
         fclose(fp);
         http_response_send_error(resp, HTTP_STATUS_INTERNAL_ERROR, "Memory error");
         return false;
     }
-    
-    fread(data, 1, size, fp);
+    size_t got = (size > 0) ? fread(data, 1, (size_t)size, fp) : 0;
     fclose(fp);
 
-    /* Note: fread return value not checked - if file shrinks between ftell and fread,
-     * we'll send uninitialized bytes. This is a known limitation. */
     http_response_set_status(resp, HTTP_STATUS_OK);
-    http_response_set_body(resp, data, size);
+    http_response_set_body(resp, data, got);
     
     free(data);
     return true;

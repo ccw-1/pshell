@@ -301,14 +301,15 @@ static int cmd_list(socket_client_t *client, int argc, char **argv) {
     const char *request = "{\"method\":\"list_sessions\"}";
     
     /* Send request */
-    char response[8192];
-    if (socket_client_send_request(client, request, response, sizeof(response)) < 0) {
+    char *response = NULL;
+    if (socket_client_send_request_alloc(client, request, &response) < 0) {
         fprintf(stderr, "Failed to send request\n");
         return 1;
     }
     
     /* Parse response */
     json_value_t *root = json_parse(response);
+    free(response);
     if (!root) {
         fprintf(stderr, "Failed to parse response\n");
         return 1;
@@ -512,14 +513,15 @@ static int cmd_output(socket_client_t *client, int argc, char **argv) {
              session_id);
     
     /* Send request */
-    char response[8192];
-    if (socket_client_send_request(client, request, response, sizeof(response)) < 0) {
+    char *response = NULL;
+    if (socket_client_send_request_alloc(client, request, &response) < 0) {
         fprintf(stderr, "Failed to send request\n");
         return 1;
     }
     
     /* Parse response */
     json_value_t *root = json_parse(response);
+    free(response);
     if (!root) {
         fprintf(stderr, "Failed to parse response\n");
         return 1;
@@ -544,8 +546,6 @@ static int cmd_output(socket_client_t *client, int argc, char **argv) {
     return 0;
 }
 
-#define SCREEN_RESPONSE_SIZE 262144
-
 static int cmd_screen(socket_client_t *client, int argc, char **argv) {
     if (argc < 1) {
         fprintf(stderr, "Usage: screen <session-id>\n");
@@ -560,15 +560,10 @@ static int cmd_screen(socket_client_t *client, int argc, char **argv) {
              "{\"method\":\"get_screen\",\"params\":{\"id\":\"%s\"}}",
              session_id);
     
-    /* Send request (the screen text is UTF-8, so allow for large screens) */
-    char *response = malloc(SCREEN_RESPONSE_SIZE);
-    if (!response) {
-        fprintf(stderr, "Out of memory\n");
-        return 1;
-    }
-    if (socket_client_send_request(client, request, response, SCREEN_RESPONSE_SIZE) < 0) {
+    /* Send request (response size follows the screen text) */
+    char *response = NULL;
+    if (socket_client_send_request_alloc(client, request, &response) < 0) {
         fprintf(stderr, "Failed to send request\n");
-        free(response);
         return 1;
     }
     
@@ -1030,16 +1025,9 @@ static int cmd_scrollback(socket_client_t *client, int argc, char **argv) {
              session_id, start_line, count);
     
     /* Send request */
-    /* Up to SESSION_SCROLLBACK_MAX_BYTES of lines plus the JSON frame */
-    size_t response_size = 64 * 1024;
-    char *response = malloc(response_size);
-    if (!response) {
-        fprintf(stderr, "Out of memory\n");
-        return 1;
-    }
-    if (socket_client_send_request(client, request, response, response_size) < 0) {
+    char *response = NULL;
+    if (socket_client_send_request_alloc(client, request, &response) < 0) {
         fprintf(stderr, "Failed to send request\n");
-        free(response);
         return 1;
     }
     
@@ -1185,15 +1173,16 @@ static int cmd_lines(socket_client_t *client, int argc, char **argv) {
              "{\"method\":\"get_lines\",\"params\":{\"id\":\"%s\",\"start_line\":%d,\"end_line\":%d}}",
              session_id, start_line, end_line);
     
-    /* Send request */
-    char response[65536];  /* Larger buffer for line content */
-    if (socket_client_send_request(client, request, response, sizeof(response)) < 0) {
+    /* Send request (line content is unbounded, so let the client size it) */
+    char *response = NULL;
+    if (socket_client_send_request_alloc(client, request, &response) < 0) {
         fprintf(stderr, "Failed to send request\n");
         return 1;
     }
     
     /* Parse response */
     json_value_t *root = json_parse(response);
+    free(response);
     if (!root) {
         fprintf(stderr, "Failed to parse response\n");
         return 1;
@@ -1238,7 +1227,11 @@ static int cmd_expect_incoming(socket_client_t *client, int argc, char **argv) {
     
     const char *session_id = argv[0];
     const char *pattern = argv[1];
-    int timeout = atoi(argv[2]);
+    int timeout = 0;
+    if (!safe_atoi(argv[2], &timeout) || timeout <= 0) {
+        fprintf(stderr, "Invalid timeout value (must be > 0)\n");
+        return 1;
+    }
     
     /* Build request */
     char *esc_pattern = json_escape_pattern_dup(pattern);
@@ -1259,8 +1252,8 @@ static int cmd_expect_incoming(socket_client_t *client, int argc, char **argv) {
     free(esc_pattern);
     
     /* Send request */
-    char response[8192];
-    int sent = socket_client_send_request(client, request, response, sizeof(response));
+    char *response = NULL;
+    int sent = socket_client_send_request_alloc(client, request, &response);
     free(request);
     if (sent < 0) {
         fprintf(stderr, "Failed to send request\n");
@@ -1269,6 +1262,7 @@ static int cmd_expect_incoming(socket_client_t *client, int argc, char **argv) {
     
     /* Parse response */
     json_value_t *root = json_parse(response);
+    free(response);
     if (!root) {
         fprintf(stderr, "Failed to parse response\n");
         return 1;
@@ -1341,8 +1335,8 @@ static int cmd_expect(socket_client_t *client, int argc, char **argv) {
     free(esc_pattern);
     
     /* Send request */
-    char response[8192];
-    int sent = socket_client_send_request(client, request, response, sizeof(response));
+    char *response = NULL;
+    int sent = socket_client_send_request_alloc(client, request, &response);
     free(request);
     if (sent < 0) {
         fprintf(stderr, "Failed to send request\n");
@@ -1351,6 +1345,7 @@ static int cmd_expect(socket_client_t *client, int argc, char **argv) {
     
     /* Parse response */
     json_value_t *root = json_parse(response);
+    free(response);
     if (!root) {
         fprintf(stderr, "Failed to parse response\n");
         return 1;
@@ -1611,6 +1606,11 @@ int main(int argc, char **argv) {
     int cmd_argc = argc - optind - 1;
     char **cmd_argv = argv + optind + 1;
     
+    /* generate-key does not need the daemon */
+    if (strcmp(command, "generate-key") == 0) {
+        return cmd_generate_key(cmd_argc, cmd_argv);
+    }
+
     /* Connect to socket */
     socket_client_t client;
     if (socket_client_connect(&client, socket_path) < 0) {
@@ -1651,10 +1651,6 @@ int main(int argc, char **argv) {
         result = cmd_destroy(&client, cmd_argc, cmd_argv);
     } else if (strcmp(command, "status") == 0) {
         result = cmd_status(&client, cmd_argc, cmd_argv);
-    } else if (strcmp(command, "generate-key") == 0) {
-        /* generate-key doesn't need socket connection */
-        socket_client_disconnect(&client);
-        return cmd_generate_key(cmd_argc, cmd_argv);
     } else {
         fprintf(stderr, "Unknown command: %s\n", command);
         print_usage(argv[0]);

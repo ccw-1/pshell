@@ -142,6 +142,11 @@ snapshots) was replaced in 1.3.0 by a per-session sliding window. See
 
 ### High Priority
 
+- [ ] **REST `expect` cannot see new output**
+  - `POST /api/sessions/:id/expect` runs synchronously on the event-loop thread, so the PTY callback cannot append output while it waits. The call only matches output already on the screen or in the expect window before the request, and it blocks every session for up to 30 s.
+  - Fix: run the wait on a worker thread like the socket handler and write the HTTP response from there, or pump the I/O multiplexer while waiting.
+  - Impact: High for HTTP automation; use the Unix socket or MCP `pshell_expect` for waits on new output.
+
 - [ ] **Line Position Accuracy**
   - Current: Counts newlines in buffer
   - Issue: VT100 escape sequences affect line counting

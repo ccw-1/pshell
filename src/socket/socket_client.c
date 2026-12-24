@@ -64,43 +64,10 @@ void socket_client_disconnect(socket_client_t *client) {
     log_debug("Disconnected from socket: %s", client->socket_path);
 }
 
-int socket_client_send_request(socket_client_t *client,
-                               const char *request,
-                               char *response,
-                               size_t response_size) {
-    if (!client || client->fd < 0 || !request || !response) {
-        return -1;
-    }
-    
-    /* Send request length (4 bytes, network byte order) */
-    size_t request_len = strlen(request);
-    uint32_t len_net = htonl((uint32_t)request_len);
+/* Read a length-prefixed response into a malloc'd NUL-terminated buffer */
+static int client_read_response(socket_client_t *client, char **out) {
+    *out = NULL;
 
-    /* Write length prefix with retry on partial write */
-    size_t total = 0;
-    while (total < sizeof(len_net)) {
-        ssize_t w = write(client->fd, (char*)&len_net + total, sizeof(len_net) - total);
-        if (w <= 0) {
-            log_error("Failed to send request length: %s", strerror(errno));
-            return -1;
-        }
-        total += (size_t)w;
-    }
-
-    /* Write request body with retry on partial write */
-    total = 0;
-    while (total < request_len) {
-        ssize_t w = write(client->fd, request + total, request_len - total);
-        if (w <= 0) {
-            log_error("Failed to send request: %s", strerror(errno));
-            return -1;
-        }
-        total += (size_t)w;
-    }
-    
-    log_debug("Sent request: %s", request);
-    
-    /* Read response length */
     uint32_t response_len_net;
     size_t len_read = 0;
     while (len_read < sizeof(response_len_net)) {
@@ -119,40 +86,99 @@ int socket_client_send_request(socket_client_t *client,
     }
 
     size_t response_len = ntohl(response_len_net);
-    
-    /* Check buffer size */
-    if (response_len >= response_size) {
-        log_error("Response too large: %zu bytes (buffer: %zu)", response_len, response_size);
+
+    /* Sanity cap against a corrupt length prefix (64 MiB) */
+    if (response_len > 64u * 1024u * 1024u) {
+        log_error("Response too large: %zu bytes", response_len);
         return -1;
     }
-    
-    /* Handle zero-length response */
-    if (response_len == 0) {
-        response[0] = '\0';
-        log_debug("Received zero-length response");
-        return 0;
+
+    char *buf = malloc(response_len + 1);
+    if (!buf) {
+        log_error("Out of memory for %zu byte response", response_len);
+        return -1;
     }
-    
-    /* Read response */
+
     size_t total_read = 0;
     while (total_read < response_len) {
-        ssize_t n = read(client->fd, response + total_read, response_len - total_read);
+        ssize_t n = read(client->fd, buf + total_read, response_len - total_read);
         if (n < 0) {
             if (errno == EINTR) continue;
             log_error("Failed to read response: %s", strerror(errno));
+            free(buf);
             return -1;
         }
         if (n == 0) {
             log_error("Connection closed while reading response");
+            free(buf);
             return -1;
         }
         total_read += (size_t)n;
     }
-    
-    /* Null-terminate */
-    response[total_read] = '\0';
-    
-    log_debug("Received response: %s", response);
-    
+
+    buf[total_read] = '\0';
+    log_debug("Received response: %s", buf);
+    *out = buf;
     return (int)total_read;
+}
+
+int socket_client_send_request_alloc(socket_client_t *client,
+                                     const char *request,
+                                     char **response) {
+    if (!client || client->fd < 0 || !request || !response) {
+        return -1;
+    }
+    *response = NULL;
+
+    /* Send request length (4 bytes, network byte order) */
+    size_t request_len = strlen(request);
+    uint32_t len_net = htonl((uint32_t)request_len);
+
+    size_t total = 0;
+    while (total < sizeof(len_net)) {
+        ssize_t w = write(client->fd, (char*)&len_net + total, sizeof(len_net) - total);
+        if (w < 0 && errno == EINTR) continue;
+        if (w <= 0) {
+            log_error("Failed to send request length: %s", strerror(errno));
+            return -1;
+        }
+        total += (size_t)w;
+    }
+
+    total = 0;
+    while (total < request_len) {
+        ssize_t w = write(client->fd, request + total, request_len - total);
+        if (w < 0 && errno == EINTR) continue;
+        if (w <= 0) {
+            log_error("Failed to send request: %s", strerror(errno));
+            return -1;
+        }
+        total += (size_t)w;
+    }
+
+    log_debug("Sent request: %s", request);
+    return client_read_response(client, response);
+}
+
+int socket_client_send_request(socket_client_t *client,
+                               const char *request,
+                               char *response,
+                               size_t response_size) {
+    if (!client || client->fd < 0 || !request || !response) {
+        return -1;
+    }
+
+    char *full = NULL;
+    int n = socket_client_send_request_alloc(client, request, &full);
+    if (n < 0) {
+        return -1;
+    }
+    if ((size_t)n >= response_size) {
+        log_error("Response too large: %zu bytes (buffer: %zu)", (size_t)n, response_size);
+        free(full);
+        return -1;
+    }
+    memcpy(response, full, (size_t)n + 1);
+    free(full);
+    return n;
 }

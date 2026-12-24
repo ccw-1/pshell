@@ -4,6 +4,7 @@
 #include <stdio.h>
 #include <ctype.h>
 #include <math.h>
+#include <limits.h>
 
 /* Internal structures */
 typedef struct json_pair {
@@ -55,6 +56,20 @@ static bool expect_char(parser_t *p, char c) {
     return true;
 }
 
+static int json_hex4(const char *s, unsigned int *out) {
+    unsigned int v = 0;
+    for (int k = 0; k < 4; k++) {
+        char c = s[k];
+        v <<= 4;
+        if (c >= '0' && c <= '9') v |= (unsigned int)(c - '0');
+        else if (c >= 'a' && c <= 'f') v |= (unsigned int)(c - 'a' + 10);
+        else if (c >= 'A' && c <= 'F') v |= (unsigned int)(c - 'A' + 10);
+        else return 0;
+    }
+    *out = v;
+    return 1;
+}
+
 static char* parse_string_value(parser_t *p) {
     if (!expect_char(p, '"')) return NULL;
     
@@ -90,31 +105,44 @@ static char* parse_string_value(parser_t *p) {
                 case '\\': str[j++] = '\\'; break;
                 case '"': str[j++] = '"'; break;
                 case 'u': {
-                    /* Decode \uXXXX (4 hex digits) */
-                    if (i + 4 < end) {
-                        unsigned int codepoint = 0;
-                        for (int k = 0; k < 4; k++) {
-                            char c = p->json[i + 1 + k];
-                            codepoint <<= 4;
-                            if (c >= '0' && c <= '9') codepoint |= (unsigned int)(c - '0');
-                            else if (c >= 'a' && c <= 'f') codepoint |= (unsigned int)(c - 'a' + 10);
-                            else if (c >= 'A' && c <= 'F') codepoint |= (unsigned int)(c - 'A' + 10);
-                            else { /* Invalid hex - output as-is */ str[j++] = p->json[i + k]; continue; }
-                        }
+                    /* Decode \uXXXX, including a UTF-16 surrogate pair, to UTF-8 */
+                    unsigned int codepoint = 0;
+                    if (i + 4 < end && json_hex4(&p->json[i + 1], &codepoint)) {
                         i += 4;
-                        /* Encode as UTF-8 */
+                        if (codepoint >= 0xD800 && codepoint <= 0xDBFF) {
+                            unsigned int low = 0;
+                            if (i + 6 < end && p->json[i + 1] == '\\' &&
+                                p->json[i + 2] == 'u' &&
+                                json_hex4(&p->json[i + 3], &low) &&
+                                low >= 0xDC00 && low <= 0xDFFF) {
+                                codepoint = 0x10000 + ((codepoint - 0xD800) << 10) +
+                                            (low - 0xDC00);
+                                i += 6;
+                            } else {
+                                codepoint = 0xFFFD;
+                            }
+                        } else if (codepoint >= 0xDC00 && codepoint <= 0xDFFF) {
+                            codepoint = 0xFFFD;   /* unpaired low surrogate */
+                        }
                         if (codepoint < 0x80) {
                             str[j++] = (char)codepoint;
                         } else if (codepoint < 0x800) {
                             str[j++] = (char)(0xC0 | (codepoint >> 6));
                             str[j++] = (char)(0x80 | (codepoint & 0x3F));
-                        } else {
+                        } else if (codepoint < 0x10000) {
                             str[j++] = (char)(0xE0 | (codepoint >> 12));
+                            str[j++] = (char)(0x80 | ((codepoint >> 6) & 0x3F));
+                            str[j++] = (char)(0x80 | (codepoint & 0x3F));
+                        } else {
+                            str[j++] = (char)(0xF0 | (codepoint >> 18));
+                            str[j++] = (char)(0x80 | ((codepoint >> 12) & 0x3F));
                             str[j++] = (char)(0x80 | ((codepoint >> 6) & 0x3F));
                             str[j++] = (char)(0x80 | (codepoint & 0x3F));
                         }
                     } else {
-                        str[j++] = p->json[i];
+                        /* Not four hex digits: copy the 'u' literally and let
+                         * the following characters be handled normally. */
+                        str[j++] = (char)p->json[i];
                     }
                     break;
                 }
@@ -627,6 +655,7 @@ size_t json_stringify(const json_value_t *val, char *buf, size_t size) {
 size_t json_stringify_pretty(const json_value_t *val, char *buf, size_t size,
                              const char *indent) {
     // Simple implementation - just use regular stringify for now
+    (void)indent;
     return json_stringify(val, buf, size);
 }
 
@@ -668,6 +697,9 @@ int json_object_get_int(const json_value_t *obj, const char *key, int default_va
     
     double num;
     if (json_get_number(val, &num)) {
+        if (!isfinite(num) || num < (double)INT_MIN || num > (double)INT_MAX) {
+            return default_val;
+        }
         return (int)num;
     }
     return default_val;

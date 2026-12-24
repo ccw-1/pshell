@@ -7,6 +7,8 @@
 #include <stdlib.h>
 #include <string.h>
 #include <stdio.h>
+#include <errno.h>
+#include <limits.h>
 
 /* REST expects run synchronously on the event-loop thread, so the timeout
  * caps how long the entire daemon stalls. Socket expects run on a worker
@@ -39,18 +41,19 @@ static void handle_get_lines(http_request_t *req, http_response_t *resp, void *u
 static void handle_status(http_request_t *req, http_response_t *resp, void *user_data);
 static void handle_health(http_request_t *req, http_response_t *resp, void *user_data);
 
-/* Constant-time string comparison to avoid leaking key material via timing. */
-static bool constant_time_equals(const char *a, const char *b) {
-    size_t la = strlen(a);
-    size_t lb = strlen(b);
-    size_t max = (la > lb) ? la : lb;
-    unsigned char diff = (la == lb) ? 0 : 1;
-    for (size_t i = 0; i < max; i++) {
-        unsigned char ca = (i < la) ? (unsigned char)a[i] : 0;
-        unsigned char cb = (i < lb) ? (unsigned char)b[i] : 0;
-        diff |= ca ^ cb;
+/* Strict integer parse: rejects garbage and out-of-range values (atoi on an
+ * out-of-range string is undefined behaviour). */
+static bool safe_atoi(const char *str, int *out) {
+    if (!str || !out) return false;
+    errno = 0;
+    char *endptr = NULL;
+    long val = strtol(str, &endptr, 10);
+    if (errno == ERANGE || endptr == str || *endptr != '\0' ||
+        val < INT_MIN || val > INT_MAX) {
+        return false;
     }
-    return diff == 0;
+    *out = (int)val;
+    return true;
 }
 
 /* Check a token against a comma-separated key list (whitespace tolerated).
@@ -706,41 +709,32 @@ static void handle_get_output(http_request_t *req, http_response_t *resp, void *
     
     buffer[n] = '\0';
     
-    /* Escape output for JSON */
-    char escaped[8192];
-    size_t j = 0;
-    for (ssize_t i = 0; i < n && j < sizeof(escaped) - 7; i++) {
-        switch (buffer[i]) {
-            case '"':  escaped[j++] = '\\'; escaped[j++] = '"'; break;
-            case '\\': escaped[j++] = '\\'; escaped[j++] = '\\'; break;
-            case '\n': escaped[j++] = '\\'; escaped[j++] = 'n'; break;
-            case '\r': escaped[j++] = '\\'; escaped[j++] = 'r'; break;
-            case '\t': escaped[j++] = '\\'; escaped[j++] = 't'; break;
-            case '\b': escaped[j++] = '\\'; escaped[j++] = 'b'; break;
-            case '\f': escaped[j++] = '\\'; escaped[j++] = 'f'; break;
-            default:
-                if ((unsigned char)buffer[i] < 32) {
-                    /* Control character - escape as unicode */
-                    j += snprintf(escaped + j, sizeof(escaped) - j, "\\u%04x", (unsigned char)buffer[i]);
-                } else {
-                    escaped[j++] = buffer[i];
-                }
-                break;
-        }
+    /* Escape output for JSON, sized for the worst case (control byte -> \uXXXX) */
+    size_t escaped_cap = (size_t)n * 6 + 1;
+    char *escaped = malloc(escaped_cap);
+    if (!escaped) {
+        free(session_id);
+        http_response_send_error(resp, HTTP_STATUS_INTERNAL_ERROR, "Out of memory");
+        return;
     }
-    escaped[j] = '\0';
+    str_json_escape(escaped, escaped_cap, buffer);
 
     /* Build JSON response */
-    char response[16384];
-    int len = snprintf(response, sizeof(response),
-                      "{\"output\":\"%s\",\"available\":%s,\"bytes\":%d}",
-                      escaped, n > 0 ? "true" : "false", (int)n);
-    
-    if (len > 0 && len < (int)sizeof(response)) {
-        http_response_send_json(resp, HTTP_STATUS_OK, response);
-    } else {
-        http_response_send_json(resp, HTTP_STATUS_OK, "{\"output\":\"\",\"available\":false}");
+    size_t response_cap = strlen(escaped) + 128;
+    char *response = malloc(response_cap);
+    if (!response) {
+        free(escaped);
+        free(session_id);
+        http_response_send_error(resp, HTTP_STATUS_INTERNAL_ERROR, "Out of memory");
+        return;
     }
+    snprintf(response, response_cap,
+             "{\"output\":\"%s\",\"available\":%s,\"bytes\":%d}",
+             escaped, n > 0 ? "true" : "false", (int)n);
+
+    http_response_send_json(resp, HTTP_STATUS_OK, response);
+    free(response);
+    free(escaped);
     
     log_debug("Read %zd bytes from session: %s", n, session_id);
     free(session_id);
@@ -801,7 +795,7 @@ static void handle_get_screen(http_request_t *req, http_response_t *resp, void *
         return;
     }
     size_t text_cap = session_get_screen_text_size(session) + 256;
-    size_t escaped_cap = text_cap * 2 + 16;
+    size_t escaped_cap = text_cap * 6 + 16;
     size_t response_cap = escaped_cap + 128;
     char *screen_text = malloc(text_cap);
     char *escaped = malloc(escaped_cap);
@@ -1000,8 +994,18 @@ static void handle_get_scrollback(http_request_t *req, http_response_t *resp, vo
     const char *start_str = http_request_get_query(req, "start_line");
     const char *count_str = http_request_get_query(req, "count");
     
-    int start_line = start_str ? atoi(start_str) : 0;
-    int count = count_str ? atoi(count_str) : 100;
+    int start_line = 0;
+    int count = 100;
+    if (start_str && !safe_atoi(start_str, &start_line)) {
+        free(session_id);
+        http_response_send_error(resp, HTTP_STATUS_BAD_REQUEST, "Invalid start_line");
+        return;
+    }
+    if (count_str && !safe_atoi(count_str, &count)) {
+        free(session_id);
+        http_response_send_error(resp, HTTP_STATUS_BAD_REQUEST, "Invalid count");
+        return;
+    }
     
     /* Get session */
     session_t *session = session_manager_get(api->session_mgr, session_id);
@@ -1028,8 +1032,8 @@ static void handle_get_scrollback(http_request_t *req, http_response_t *resp, vo
         return;
     }
     
-    /* Limit count to available lines */
-    if (start_line + count > scrollback_used) {
+    /* Limit count to available lines (overflow-safe: both are positive) */
+    if (count > scrollback_used - start_line) {
         count = scrollback_used - start_line;
     }
     
@@ -1083,8 +1087,13 @@ static void handle_get_lines(http_request_t *req, http_response_t *resp, void *u
         return;
     }
     
-    int start_line = atoi(start_str);
-    int end_line = atoi(end_str);
+    int start_line = 0;
+    int end_line = 0;
+    if (!safe_atoi(start_str, &start_line) || !safe_atoi(end_str, &end_line)) {
+        free(session_id);
+        http_response_send_error(resp, HTTP_STATUS_BAD_REQUEST, "Invalid start or end parameter");
+        return;
+    }
     
     /* Get session */
     session_t *session = session_manager_get(api->session_mgr, session_id);

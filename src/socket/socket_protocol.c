@@ -72,6 +72,7 @@ static void send_response(socket_connection_t *conn, const char *response) {
     size_t total = 0;
     while (total < sizeof(len_net)) {
         ssize_t w = write(fd, (char*)&len_net + total, sizeof(len_net) - total);
+        if (w < 0 && errno == EINTR) continue;
         if (w <= 0) {
             log_error("Failed to send response length: %s", strerror(errno));
             return;
@@ -83,6 +84,7 @@ static void send_response(socket_connection_t *conn, const char *response) {
     total = 0;
     while (total < len) {
         ssize_t w = write(fd, response + total, len - total);
+        if (w < 0 && errno == EINTR) continue;
         if (w <= 0) {
             log_error("Failed to send response: %s", strerror(errno));
             return;
@@ -100,7 +102,7 @@ static void send_error(socket_connection_t *conn, const char *message) {
     
     /* Escape message for JSON */
     if (message) {
-        for (const char *p = message; *p && pos < sizeof(response) - 8; p++) {
+        for (const char *p = message; *p && pos + 12 < sizeof(response); p++) {
             char c = *p;
             switch (c) {
                 case '"':  response[pos++] = '\\'; response[pos++] = '"';  break;
@@ -487,28 +489,27 @@ static void handle_get_output(socket_connection_t *conn, json_value_t *params, s
     
     output[bytes] = '\0';
     
-    /* Build response (escape output for JSON) */
-    char result[8192];
-    int offset = snprintf(result, sizeof(result), "{\"output\":\"");
-    
-    for (ssize_t i = 0; i < bytes && offset < (int)sizeof(result) - 10; i++) {
-        switch (output[i]) {
-            case '\n': offset += snprintf(result + offset, sizeof(result) - offset, "\\n"); break;
-            case '\r': offset += snprintf(result + offset, sizeof(result) - offset, "\\r"); break;
-            case '\t': offset += snprintf(result + offset, sizeof(result) - offset, "\\t"); break;
-            case '"': offset += snprintf(result + offset, sizeof(result) - offset, "\\\""); break;
-            case '\\': offset += snprintf(result + offset, sizeof(result) - offset, "\\\\"); break;
-            default:
-                if ((unsigned char)output[i] >= 32) {
-                    result[offset++] = output[i];
-                }
-                break;
-        }
+    /* Build response (escape output for JSON, sized for the worst case) */
+    size_t escaped_cap = (size_t)bytes * 6 + 1;
+    char *escaped = malloc(escaped_cap);
+    if (!escaped) {
+        send_error(conn, "Out of memory");
+        return;
     }
-    
-    snprintf(result + offset, sizeof(result) - offset, "\",\"bytes\":%zd}", bytes);
-    
+    size_t escaped_len = str_json_escape(escaped, escaped_cap, output);
+
+    size_t result_cap = escaped_len + 64;
+    char *result = malloc(result_cap);
+    if (!result) {
+        free(escaped);
+        send_error(conn, "Out of memory");
+        return;
+    }
+    snprintf(result, result_cap, "{\"output\":\"%s\",\"bytes\":%zd}", escaped, bytes);
+    free(escaped);
+
     send_success(conn, result);
+    free(result);
 }
 
 static void handle_get_screen(socket_connection_t *conn, json_value_t *params, session_manager_t *mgr) {
@@ -711,36 +712,6 @@ static void handle_detach_session(socket_connection_t *conn, json_value_t *param
 /* which writes the response and closes the fd.                       */
 /* ------------------------------------------------------------------ */
 
-/* Append a JSON-escaped copy of s to out */
-static void append_json_escaped(char *out, size_t out_size, size_t *pos, const char *s) {
-    if (!out || *pos >= out_size - 1) return;
-    if (!s) s = "";
-    for (const char *p = s; *p && *pos < out_size - 8; p++) {
-        char c = *p;
-        switch (c) {
-            case '"':  out[(*pos)++] = '\\'; out[(*pos)++] = '"';  break;
-            case '\\': out[(*pos)++] = '\\'; out[(*pos)++] = '\\'; break;
-            case '\n': out[(*pos)++] = '\\'; out[(*pos)++] = 'n';  break;
-            case '\r': out[(*pos)++] = '\\'; out[(*pos)++] = 'r';  break;
-            case '\t': out[(*pos)++] = '\\'; out[(*pos)++] = 't';  break;
-            default:
-                if ((unsigned char)c < 0x20) {
-                    int n = snprintf(out + *pos, out_size - *pos, "\\u%04x", (unsigned char)c);
-                    if (n < 0 || (size_t)n >= out_size - *pos) {
-                        *pos = out_size - 1;
-                        out[*pos] = '\0';
-                        return;
-                    }
-                    *pos += (size_t)n;
-                } else {
-                    out[(*pos)++] = c;
-                }
-                break;
-        }
-    }
-    out[*pos] = '\0';
-}
-
 /* Write a length-prefixed response to a raw fd (worker-thread side) */
 static void send_fd_response(int fd, const char *response) {
     size_t len = strlen(response);
@@ -798,7 +769,7 @@ typedef struct {
     int fd;
     session_t *session;
     expect_context_t *ctx;
-    char pattern[512];
+    char *pattern;
     bool case_sensitive;
 } expect_job_t;
 
@@ -811,8 +782,9 @@ static void *expect_worker_thread(void *arg) {
     
     /* Build the response while the expect is still active so the session
      * (cursor position) can be read safely; after expect_context_destroy()
-     * the session may be freed by another thread. */
-    char response[4096];
+     * the session may be freed by another thread. Matched text can be as
+     * large as the expect buffer, so size the response dynamically. */
+    char *response = NULL;
     if (result == EXPECT_MATCHED) {
         const char *buffer = expect_get_buffer(job->ctx);
         int matched_line = 0;
@@ -824,33 +796,47 @@ static void *expect_worker_thread(void *arg) {
         session_get_expect_cursor(job->session, &cursor_row, &cursor_col);
         int relative_line = matched_line - cursor_row;
         
-        size_t pos = 0;
-        int prefix_len = snprintf(response, sizeof(response),
-                                  "{\"found\":true,\"matched_text\":\"");
-        if (prefix_len > 0) pos = (size_t)prefix_len;
-        append_json_escaped(response, sizeof(response), &pos,
-                            match.matched_text ? match.matched_text : "");
-        snprintf(response + pos, sizeof(response) - pos,
-                 "\",\"start\":%zu,\"end\":%zu,\"line\":%d}",
-                 match.start, match.end, relative_line);
+        const char *matched_text = match.matched_text ? match.matched_text : "";
+        size_t text_cap = strlen(matched_text) * 6 + 1;
+        char *escaped_text = malloc(text_cap);
+        if (escaped_text) {
+            str_json_escape(escaped_text, text_cap, matched_text);
+            size_t resp_cap = strlen(escaped_text) + 128;
+            response = malloc(resp_cap);
+            if (response) {
+                snprintf(response, resp_cap,
+                         "{\"found\":true,\"matched_text\":\"%s\","
+                         "\"start\":%zu,\"end\":%zu,\"line\":%d}",
+                         escaped_text, match.start, match.end, relative_line);
+            }
+            free(escaped_text);
+        }
         match_result_free(&match);
     } else if (result == EXPECT_TIMEOUT) {
-        snprintf(response, sizeof(response), "{\"found\":false,\"reason\":\"timeout\"}");
+        response = str_dup("{\"found\":false,\"reason\":\"timeout\"}");
     } else if (result == EXPECT_EOF) {
-        snprintf(response, sizeof(response), "{\"found\":false,\"reason\":\"eof\"}");
+        response = str_dup("{\"found\":false,\"reason\":\"eof\"}");
     } else {
-        snprintf(response, sizeof(response), "{\"found\":false,\"reason\":\"error\"}");
+        response = str_dup("{\"found\":false,\"reason\":\"error\"}");
+    }
+    if (!response) {
+        response = str_dup("{\"found\":false,\"reason\":\"error\"}");
     }
     
     /* Deactivates the session expect buffer; the session is no longer ours */
     expect_context_destroy(job->ctx);
+    free(job->pattern);
     
     /* Same envelope the synchronous handlers use */
-    char envelope[4160];
-    snprintf(envelope, sizeof(envelope), "{\"status\":\"success\",\"result\":%s}", response);
-    
-    send_fd_response(job->fd, envelope);
-    fsync(job->fd);
+    const char *body = response ? response : "{\"found\":false,\"reason\":\"error\"}";
+    size_t envelope_cap = strlen(body) + 64;
+    char *envelope = malloc(envelope_cap);
+    if (envelope) {
+        snprintf(envelope, envelope_cap, "{\"status\":\"success\",\"result\":%s}", body);
+        send_fd_response(job->fd, envelope);
+        free(envelope);
+    }
+    free(response);
     shutdown(job->fd, SHUT_WR);
     close(job->fd);
     
@@ -926,7 +912,13 @@ static void handle_expect_common(socket_connection_t *conn, json_value_t *params
     job->session = session;
     job->ctx = ctx;
     job->case_sensitive = case_sensitive;
-    strncpy(job->pattern, pattern, sizeof(job->pattern) - 1);
+    job->pattern = str_dup(pattern);
+    if (!job->pattern) {
+        expect_context_destroy(ctx);
+        free(job);
+        send_error(conn, "Out of memory");
+        return;
+    }
     
     expect_set_cancel_check(ctx, expect_client_gone, (void *)(intptr_t)job->fd);
     
@@ -938,6 +930,7 @@ static void handle_expect_common(socket_connection_t *conn, json_value_t *params
     if (pthread_create(&tid, &attr, expect_worker_thread, job) != 0) {
         pthread_attr_destroy(&attr);
         expect_context_destroy(ctx);
+        free(job->pattern);
         free(job);
         send_error(conn, "Failed to start expect worker");
         return;

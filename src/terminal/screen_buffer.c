@@ -161,6 +161,12 @@ static char_cell_t *resize_grid(const char_cell_t *old, int old_rows, int old_co
                 clear_cell(&grid[(size_t)r * cols + c]);
             }
         }
+        /* Narrowing can cut a double-width character in half: if the first
+         * dropped column held the continuation cell, blank the orphaned lead. */
+        if (r < copy_rows && cols < old_cols &&
+            old[(size_t)r * old_cols + cols].ch == CELL_CONTINUATION) {
+            clear_cell(&grid[(size_t)r * cols + cols - 1]);
+        }
     }
     return grid;
 }
@@ -671,13 +677,12 @@ void screen_buffer_scroll_up(screen_buffer_t *screen, int n) {
     int bottom = screen->scroll_bottom;
     n = clamp_count(n, bottom - top + 1);
     
-    /* Add top line to scrollback before scrolling */
-    if (top == 0 && !screen->in_alt) {
-        add_to_scrollback(screen, &screen->cells[0]);
-    }
-    
-    /* Scroll lines up */
+    /* Scroll lines up; save each line that leaves the top of the screen
+     * (a multi-line CSI n S saves n lines, not just one) */
     for (int i = 0; i < n; i++) {
+        if (top == 0 && !screen->in_alt) {
+            add_to_scrollback(screen, &screen->cells[0]);
+        }
         /* Move lines up */
         for (int r = top; r < bottom; r++) {
             memcpy(&screen->cells[r * screen->cols],

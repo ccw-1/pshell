@@ -29,7 +29,9 @@ static char* trim_whitespace(char *str) {
     }
     
     // Trim trailing whitespace
-    char *end = str + strlen(str) - 1;
+    size_t len = strlen(str);
+    if (len == 0) return str;
+    char *end = str + len - 1;
     while (end > str && isspace((unsigned char)*end)) {
         *end = '\0';
         end--;

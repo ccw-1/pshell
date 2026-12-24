@@ -282,7 +282,9 @@ bool pattern_validate(const char *pattern, char *error_buf, size_t error_size) {
     }
     
     regex_t regex;
-    int ret = regcomp(&regex, pattern, REG_EXTENDED);
+    char *expanded = expand_word_boundaries(pattern);
+    int ret = regcomp(&regex, expanded ? expanded : pattern, REG_EXTENDED);
+    free(expanded);
     
     if (ret != 0) {
         if (error_buf && error_size > 0) {

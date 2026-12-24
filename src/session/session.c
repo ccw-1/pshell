@@ -290,6 +290,26 @@ void session_manager_destroy(session_manager_t *mgr) {
             session_kill_and_reap(&mgr->sessions[i]);
         }
     }
+
+    /* Wait for detached expect worker threads to detach. Freeing the expect
+     * buffer, destroying expect_lock and freeing the manager while a worker
+     * still holds a session pointer is a use-after-free. Workers notice the
+     * dead process within one backoff interval (at most 100 ms). */
+    for (int attempt = 0; attempt < 200; attempt++) {
+        bool pending = false;
+        for (int i = 0; i < MAX_SESSIONS; i++) {
+            if (mgr->sessions[i].active &&
+                session_expect_count(&mgr->sessions[i]) > 0) {
+                pending = true;
+                break;
+            }
+        }
+        if (!pending) break;
+        if (attempt == 199) {
+            log_warn("Expect workers still attached during shutdown; continuing");
+        }
+        usleep(10000);
+    }
     
     /* Free per-session resources (screen, raw/expect buffers, PTY, output) */
     for (int i = 0; i < MAX_SESSIONS; i++) {
@@ -1019,6 +1039,8 @@ const char* session_manager_create_session_as_user(session_manager_t *mgr,
     session->expect_buffer_used = 0;
     session->expect_base = 0;
     session->expect_refs = 0;
+    session->expect_cursor_row = 0;
+    session->expect_cursor_col = 0;
     
     /* Initialize session state */
     session->state = SESSION_STATE_ACTIVE;
@@ -1222,23 +1244,23 @@ int session_manager_cleanup_dead_sessions(session_manager_t *mgr) {
             int status;
             pid_t result = waitpid(session->pid, &status, WNOHANG);
             
-            if (result > 0) {
-                /* Process exited */
-                log_info("Session process exited: id=%s, pid=%d", session->id, session->pid);
+            if (result > 0 || (result < 0 && errno == ECHILD)) {
+                /* Process exited (or was already reaped by the SIGCHLD handler) */
+                if (result > 0) {
+                    log_info("Session process exited: id=%s, pid=%d", session->id, session->pid);
+                } else {
+                    log_warn("Session process not found: id=%s, pid=%d", session->id, session->pid);
+                }
                 session->state = SESSION_STATE_DEAD;
-                /* destroy_session takes mgr->lock itself (non-recursive) */
-                pthread_mutex_unlock(&mgr->lock);
-                session_manager_destroy_session(mgr, session->id);
-                pthread_mutex_lock(&mgr->lock);
-                cleaned++;
-            } else if (result < 0 && errno == ECHILD) {
-                /* Process doesn't exist */
-                log_warn("Session process not found: id=%s, pid=%d", session->id, session->pid);
-                session->state = SESSION_STATE_DEAD;
-                pthread_mutex_unlock(&mgr->lock);
-                session_manager_destroy_session(mgr, session->id);
-                pthread_mutex_lock(&mgr->lock);
-                cleaned++;
+                /* An expect worker still holds the session; destroy_session
+                 * would refuse and log on every tick, so wait for it to finish. */
+                if (!session_expect_active(session)) {
+                    /* destroy_session takes mgr->lock itself (non-recursive) */
+                    pthread_mutex_unlock(&mgr->lock);
+                    bool destroyed = session_manager_destroy_session(mgr, session->id);
+                    pthread_mutex_lock(&mgr->lock);
+                    if (destroyed) cleaned++;
+                }
             }
         }
     }
@@ -1300,12 +1322,6 @@ ssize_t session_send_input(session_t *session, const char *data, size_t len) {
 
 ssize_t session_read_output(session_t *session, char *buffer, size_t size) {
     if (!session || !buffer || size == 0) return -1;
-    
-    /* If an expect is active, peek the expect window instead (from its start) */
-    if (session_expect_active(session)) {
-        uint64_t pos = 0;
-        return session_expect_read(session, &pos, buffer, size);
-    }
     
     if (!session->raw_buffer) {
         log_error("Session raw buffer not available");

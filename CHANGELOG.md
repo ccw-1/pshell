@@ -30,8 +30,19 @@ The current version is defined in [VERSION](VERSION), the single source of truth
 - `pshell-client` no longer leaks the temporary socket created before `getaddrinfo()`, and its request write loop handles partial writes and `EINTR`.
 - The Makefile now emits and includes header dependency files, so header changes rebuild all affected objects.
 
-### Documentation
-
+- Code review fixes (2026-12-24):
+  - Expect no longer truncates socket patterns at 511 bytes (`expect_job_t.pattern` is allocated), and expect worker responses are sized from the escaped matched text, so a large match stays valid JSON. Test: `tests/integration/test_expect.py`.
+  - `get_output` / `GET /output` consume the raw buffer again while an expect is active; previously they returned the expect window from its start on every call without consuming it. Test: `tests/integration/test_expect.py`.
+  - Daemon shutdown waits for detached expect workers to detach before freeing session resources and destroying mutexes; dead-session cleanup only counts real destroys and no longer logs on every tick while an expect holds the session. Test: `tests/integration/test_expect.py`.
+  - Socket `get_output` and `send_error`, REST `output` and `screen`, and the JSON response framing size their buffers from the escaped content (control bytes expand to six characters), so output cannot truncate to invalid JSON. Socket sends retry `EINTR`; the HTTP server builds headers in a growable buffer and writes headers and body with write-all, without `fsync` on a socket; static file sends use the bytes actually read.
+  - REST scrollback and line-range queries parse numbers strictly and clamp counts without signed overflow. Tests: `tests/integration/test_http_regressions.py`.
+  - The JSON parser decodes UTF-16 surrogate pairs to UTF-8 and replaces unpaired surrogates; `json_object_get_int` returns its default for out-of-range or non-finite values. Test: `tests/unit/test_json.c`.
+  - `pshell-client` escapes commands, text and expect patterns when building JSON requests and sizes the body dynamically. Test: `tests/integration/test_http_regressions.py`.
+  - `pshellctl generate-key` works without a running daemon; `expect-incoming` validates its timeout. A new `socket_client_send_request_alloc()` removes the fixed response buffer limits in MCP and in `pshellctl list`/`output`/`screen`/`scrollback`/`lines`/`expect`.
+  - `pty_write` waits briefly for `POLLOUT` on `EAGAIN` instead of failing a large send after a partial write.
+  - CSI n S saves every scrolled line to the scrollback (previously only one), and narrowing the screen blanks an orphaned double-width lead cell. Tests: `tests/unit/test_terminal.c`.
+  - Removed the remaining `DEBUG:` stderr prints from the daemon, HTTP and socket servers and logger; startup failures go through the logger. Removed dead code and fixed empty-string trim pointer arithmetic, `str_ncasecmp` prefix equality, and BSD escape expansion in `pattern_validate`.
+  - `pshell-mcp` finds its own directory on macOS with `_NSGetExecutablePath()` and uses `execlp` for a bare binary name.
 - Documentation now matches 1.3.0: the README status and feature list, the wiki status pages, `docs/ENVIRONMENT_VARIABLES.md` (the MCP variables), `docs/API_SCROLLBACK.md` (48 KB answer budget, no per-line truncation), `docs/MCP_SERVER.md` (grapheme clusters), `docs/MAINTENANCE.md` and `TODO.md`. `PROGRESS.md` and `IMPLEMENTATION_PLAN.md` are marked as historical records.
 
 ## [1.3.0] - 2026-11-17

@@ -64,21 +64,13 @@ bool logger_init(const char *log_file, bool use_syslog, log_level_t level) {
     logger_state.use_syslog = use_syslog;
     
     if (log_file) {
-        fprintf(stderr, "DEBUG: About to fopen(%s, \"a\")\n", log_file);
-        fflush(stderr);
         logger_state.log_file = fopen(log_file, "a");
-        fprintf(stderr, "DEBUG: fopen returned %p, errno=%d\n", (void*)logger_state.log_file, errno);
-        fflush(stderr);
         if (!logger_state.log_file) {
-            fprintf(stderr, "DEBUG: fopen failed: %s\n", strerror(errno));
-            fflush(stderr);
             pthread_mutex_unlock(&logger_mutex);
             return false;
         }
         // Set line buffering
         setvbuf(logger_state.log_file, NULL, _IOLBF, 0);
-        fprintf(stderr, "DEBUG: Logger file opened successfully\n");
-        fflush(stderr);
     }
     
     if (use_syslog) {

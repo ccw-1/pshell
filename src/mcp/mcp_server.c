@@ -27,13 +27,15 @@
 #include <sys/stat.h>
 #include <sys/types.h>
 #include <sys/wait.h>
+#ifdef __APPLE__
+#include <mach-o/dyld.h>
+#endif
 
 #define MCP_PROTOCOL_VERSION     "2025-03-26"
 #define MCP_SERVER_NAME         "pshell-mcp"
 #define MCP_SERVER_VERSION      PSHELL_VERSION_STRING
 #define DEFAULT_SOCKET_PATH     "/tmp/pshell.sock"
 #define DEFAULT_CONFIG_FILE     "/etc/pshell/pshell.conf"
-#define DAEMON_RESPONSE_SIZE    65536
 #define DAEMON_START_TIMEOUT_MS 5000
 #define DAEMON_START_POLL_MS    50
 
@@ -190,9 +192,14 @@ static bool file_is_executable(const char *path) {
 static const char *self_dir(void) {
     static char dir[4096];
     char buf[4096];
+#ifdef __APPLE__
+    uint32_t size = sizeof(buf);
+    if (_NSGetExecutablePath(buf, &size) != 0) return NULL;
+#else
     ssize_t n = readlink("/proc/self/exe", buf, sizeof(buf) - 1);
     if (n <= 0) return NULL;
     buf[n] = '\0';
+#endif
     char *slash = strrchr(buf, '/');
     if (!slash || slash == buf) return NULL;
     *slash = '\0';
@@ -362,10 +369,18 @@ static bool spawn_daemon(void) {
             if (devnull > STDERR_FILENO) close(devnull);
         }
 
-        if (config) {
-            execl(bin, bin, "-c", config, (char *)NULL);
+        if (strchr(bin, '/')) {
+            if (config) {
+                execl(bin, bin, "-c", config, (char *)NULL);
+            } else {
+                execl(bin, bin, (char *)NULL);
+            }
         } else {
-            execl(bin, bin, (char *)NULL);
+            if (config) {
+                execlp(bin, bin, "-c", config, (char *)NULL);
+            } else {
+                execlp(bin, bin, (char *)NULL);
+            }
         }
         _exit(127);
     }
@@ -460,19 +475,13 @@ static json_value_t *daemon_rpc(const char *request, char **err_text) {
         }
     }
 
-    char *response = malloc(DAEMON_RESPONSE_SIZE);
-    if (!response) {
-        socket_client_disconnect(&client);
-        *err_text = str_dup("Out of memory");
-        return NULL;
-    }
-
-    int n = socket_client_send_request(&client, request, response, DAEMON_RESPONSE_SIZE);
+    char *response = NULL;
+    int n = socket_client_send_request_alloc(&client, request, &response);
     socket_client_disconnect(&client);
 
-    if (n < 0) {
+    if (n < 0 || !response) {
         free(response);
-        *err_text = str_dup("Daemon request failed (response too large or connection lost)");
+        *err_text = str_dup("Daemon request failed (connection lost)");
         return NULL;
     }
 

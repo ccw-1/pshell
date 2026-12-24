@@ -42,6 +42,9 @@ bool vt100_is_printable(char ch) {
 
 /* Parse CSI sequence final character and determine type */
 static vt100_seq_type_t parse_csi_sequence(char final_char, int *params, int param_count, bool private_mode) {
+    (void)params;
+    (void)param_count;
+    (void)private_mode;
     switch (final_char) {
         case 'A': return VT100_SEQ_CURSOR_UP;
         case 'B': return VT100_SEQ_CURSOR_DOWN;
